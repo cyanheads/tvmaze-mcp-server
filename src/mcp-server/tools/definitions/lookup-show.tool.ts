@@ -30,6 +30,7 @@ function normalizeImdb(value: unknown): unknown {
 }
 
 export const lookupShow = tool('tvmaze_lookup_show', {
+  title: 'TVmaze Lookup Show',
   description:
     'Resolve a television show from its id in another catalog — IMDb, TheTVDB, or TVRage — and return the matching TVmaze profile. Use this to cross a show id from another source into TVmaze. A show absent from TVmaze is reported as a miss with guidance, not an error.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },

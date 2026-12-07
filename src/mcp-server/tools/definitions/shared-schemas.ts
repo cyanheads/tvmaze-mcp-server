@@ -157,25 +157,33 @@ export const Episode = z.object({
     ),
   airstamp: z
     .string()
+    .optional()
     .describe(
-      'Air time as an ISO 8601 UTC timestamp. Authoritative — compute from this field and nothing else.',
+      'Air time as an ISO 8601 UTC timestamp. Authoritative when present — compute from this field and nothing else. Absent when the source records no timestamp (undated episodes).',
     ),
   airdate: Airdate,
+  airtime: z
+    .string()
+    .optional()
+    .describe(
+      'TVmaze source 24-hour clock label (e.g. "20:30", "23:35"), read in the carrier’s timezone (network.timezone or web_channel.timezone). Regional delayed feeds may air at this same local clock time. Absent when no broadcast time is recorded.',
+    ),
   local_date: z
     .string()
+    .optional()
     .describe(
-      'Calendar date the episode airs, ISO 8601 (YYYY-MM-DD). When time_known is true, the date in the requested timezone. When time_known is false, the source’s own announced air date, not timezone-converted — the same in every timezone.',
+      'Calendar date the episode airs, ISO 8601 (YYYY-MM-DD). When time_known is true, the date in the requested timezone. When time_known is false, the source’s own announced air date, not timezone-converted — the same in every timezone. Absent when the source records neither a timestamp nor an airdate.',
     ),
   local_time: z
     .string()
     .optional()
     .describe(
-      'Clock time in the requested timezone, e.g. "2026-09-19 20:00 PDT". Absent when the source record carries no broadcast time.',
+      'Converted premiere-feed instant (airstamp) in the requested timezone, e.g. "2026-09-19 20:00 PDT". Regional delayed feeds may air at the local clock time in airtime rather than simultaneously with the premiere feed. Absent when the source record carries no broadcast time or no timestamp.',
     ),
   time_known: z
     .boolean()
     .describe(
-      'False when the source record carries no broadcast time — common for global streaming releases. The timestamp is then a placeholder; report the date only and do not state a clock time.',
+      'False when the source record carries no broadcast time or no timestamp — common for global streaming releases and undated episodes. Any timestamp present is then a placeholder; report the date only when available and do not state a clock time.',
     ),
   runtime_minutes: z.number().optional().describe('Episode runtime in minutes.'),
   rating: z
@@ -374,7 +382,7 @@ export function scheduleShowLines(show: z.infer<typeof ScheduleShow>): string[] 
 export function episodeLines(episode: z.infer<typeof Episode>): string[] {
   return [
     `${field('name', episode.name)} | ${field('id', episode.id)} | ${field('season', episode.season)} | ${field('number', episode.number)} | ${field('type', episode.type)}`,
-    `${field('airdate', episode.airdate)} | ${field('local_date', episode.local_date)} | ${field('local_time', episode.local_time)}${episode.time_known ? '' : ' (time not announced)'}`,
+    `${field('airdate', episode.airdate)} | ${field('airtime', episode.airtime)} | ${field('local_date', episode.local_date)} | ${field('local_time', episode.local_time)}${episode.time_known ? '' : ' (time not announced)'}`,
     `${field('time_known', episode.time_known)} | ${field('airstamp', episode.airstamp)} | ${field('runtime_minutes', episode.runtime_minutes)} | ${field('rating', episode.rating)}`,
     `${field('url', episode.url)} | ${field('image_url', episode.image_url)}`,
     ...summaryLines(episode.summary),

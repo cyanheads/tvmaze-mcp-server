@@ -8,7 +8,7 @@ import { encodeCursor } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, vi } from 'vitest';
 import { getPerson } from '@/mcp-server/tools/definitions/get-person.tool.js';
 import { getTvmazeService } from '@/services/tvmaze/tvmaze-service.js';
-import { rawEpisode, rawShow } from '../../../fixtures/tvmaze-fixtures.js';
+import { rawEpisode, rawShow, rawShowSparse } from '../../../fixtures/tvmaze-fixtures.js';
 import { errorEnvelope } from '../../../helpers/error-envelope.js';
 import {
   TVMAZE_TEST_BASE_URL as BASE,
@@ -220,7 +220,16 @@ describe('tvmaze_get_person', () => {
       const sparse =
         kind === 'guest'
           ? { episode: rawEpisode({ number: null, airdate: '' }) }
-          : { show: rawShow({ premiered: null, ended: '', status: null }) };
+          : {
+              show: rawShow({
+                premiered: null,
+                ended: '',
+                status: null,
+                network: null,
+                webChannel: null,
+                rating: { average: null },
+              }),
+            };
       getHttp().route({ match: `${BASE}/people/1`, respond: () => Response.json(person) });
       getHttp().route({
         match: `${BASE}/people/1/${route}`,
@@ -254,7 +263,7 @@ describe('tvmaze_get_person', () => {
       };
       expect(body.credits[0]).not.toHaveProperty('summary');
       expect(body.credits[0]).toMatchObject({ show_id: kind === 'guest' ? 195 : 169 });
-      if (kind === 'guest')
+      if (kind === 'guest') {
         expect(body.credits[0]).toMatchObject({
           episode_id: 11,
           show_url: 'https://www.tvmaze.com/shows/195',
@@ -262,14 +271,33 @@ describe('tvmaze_get_person', () => {
           episode_number: 0,
           airdate: '2005-11-30',
         });
-      else
+        expect(body.credits[0]).not.toHaveProperty('channel');
+        expect(body.credits[0]).not.toHaveProperty('channel_type');
+        expect(body.credits[0]).not.toHaveProperty('rating');
+      } else {
         expect(body.credits[0]).toMatchObject({
           show_premiered: '2008-01-20',
           show_ended: '2019-10-11',
           show_status: 'Ended',
+          channel: 'AMC',
+          channel_type: 'network',
+          rating: 9.3,
         });
+        expect(body.credits[0]).not.toHaveProperty('channel_country');
+        expect(body.credits[0]).not.toHaveProperty('network');
+        expect(body.credits[0]).not.toHaveProperty('web_channel');
+      }
       expect(textOf(first)).toContain(
         kind === 'guest' ? '**airdate:** 2005-11-30' : '**show_premiered:** 2008-01-20',
+      );
+      expect(textOf(first)).toContain(
+        kind === 'guest' ? '**channel:** Not available' : '**channel:** AMC',
+      );
+      expect(textOf(first)).toContain(
+        kind === 'guest' ? '**channel_type:** Not available' : '**channel_type:** network',
+      );
+      expect(textOf(first)).toContain(
+        kind === 'guest' ? '**rating:** Not available' : '**rating:** 9.3',
       );
       expect(textOf(first)).toContain('**show_id:**');
       const next = await runToolContract(getPerson, {
@@ -292,6 +320,9 @@ describe('tvmaze_get_person', () => {
         'show_premiered',
         'show_ended',
         'show_status',
+        'channel',
+        'channel_type',
+        'rating',
       ])
         expect(incomplete).not.toHaveProperty(field);
       expect(textOf(next)).toContain('returned 2 credits');
@@ -350,15 +381,386 @@ describe('tvmaze_get_person', () => {
     { query: ' ' },
     { query: 'Mike', person_id: 1 },
     { query: 'Mike', credit_kind: 'cast' as const },
+    { query: 'Mike', show_id: 84 },
     { query: 'Mike', limit: 50 },
     { query: 'Mike', cursor: '' },
     { person_id: 0 },
+    { person_id: 1, show_id: 0 },
+    { person_id: 1, show_id: -5 },
+    { person_id: 1, show_id: 1.5 },
     { person_id: 1, limit: 0 },
     { person_id: 1, limit: 1.5 },
   ])('rejects invalid selection %j before fetching', async (input) => {
     const result = await runToolContract(getPerson, input);
     expect(result.isError).toBe(true);
     expect(getHttp().calls).toHaveLength(0);
+  });
+
+  it('names show_id in the query-mode validation error (#29)', async () => {
+    const result = await runToolContract(getPerson, { query: 'Mike', show_id: 84 });
+    expect(result.isError).toBe(true);
+    const text = textOf(result);
+    expect(text).toContain('show_id');
+    expect(text).toContain('require person_id');
+    expect(getHttp().calls).toHaveLength(0);
+  });
+
+  it('declares explicit TVmaze Get Person title (#30)', () => {
+    expect(getPerson.title).toBe('TVmaze Get Person');
+  });
+
+  describe('channel, channel_type, and rating on cast and crew credits (#31)', () => {
+    it('projects network, web_channel, dual-carrier, sparse, and unrated rows at parity on both surfaces', async () => {
+      getHttp().route({
+        match: `${BASE}/people/39582`,
+        respond: Response.json({
+          id: 39_582,
+          name: 'Ben Stiller',
+          url: 'https://www.tvmaze.com/people/39582/ben-stiller',
+        }),
+      });
+      getHttp().route({
+        match: `${BASE}/people/39582/crewcredits?embed[]=show`,
+        respond: Response.json([
+          {
+            type: 'Executive Producer',
+            _embedded: {
+              show: rawShow({
+                id: 1728,
+                name: 'Big Time in Hollywood, FL',
+                rating: { average: 7.6 },
+                network: {
+                  id: 23,
+                  name: 'Comedy Central',
+                  country: { name: 'United States', code: 'US', timezone: 'America/New_York' },
+                },
+                webChannel: null,
+              }),
+            },
+          },
+          {
+            type: 'Executive Producer',
+            _embedded: {
+              show: rawShow({
+                id: 6778,
+                name: 'The Birthday Boys',
+                rating: { average: null },
+                network: {
+                  id: 65,
+                  name: 'IFC',
+                  country: { name: 'United States', code: 'US', timezone: 'America/New_York' },
+                },
+                webChannel: null,
+              }),
+            },
+          },
+          {
+            type: 'Executive Producer',
+            _embedded: {
+              show: rawShow({
+                id: 44_933,
+                name: 'Severance',
+                rating: { average: 7.7 },
+                network: null,
+                webChannel: { id: 310, name: 'Apple TV', country: null },
+              }),
+            },
+          },
+          {
+            type: 'Executive Producer',
+            _embedded: {
+              show: rawShow({
+                id: 27_845,
+                name: 'Breaking Bad: Original Minisodes',
+                rating: { average: 7 },
+                network: {
+                  id: 20,
+                  name: 'AMC',
+                  country: { name: 'United States', code: 'US', timezone: 'America/New_York' },
+                },
+                webChannel: {
+                  id: 142,
+                  name: 'AMC.com',
+                  country: { name: 'United States', code: 'US', timezone: 'America/New_York' },
+                },
+              }),
+            },
+          },
+          {
+            type: 'Executive Producer',
+            _embedded: {
+              show: rawShowSparse({
+                id: 99_001,
+                name: 'Unattached Pilot',
+                network: { id: 1, name: '  ', country: null },
+                webChannel: null,
+              }),
+            },
+          },
+        ]),
+      });
+
+      const result = await runToolContract(getPerson, { person_id: 39_582, credit_kind: 'crew' });
+      expect(result.isError).toBeFalsy();
+      expect(getHttp().calls).toHaveLength(2);
+      const credits = (result.structuredContent as { credits: Record<string, unknown>[] }).credits;
+      expect(credits).toHaveLength(5);
+      expect(credits[0]).toMatchObject({
+        show_id: 1728,
+        channel: 'Comedy Central',
+        channel_type: 'network',
+        rating: 7.6,
+      });
+      expect(credits[1]).toMatchObject({
+        show_id: 6778,
+        channel: 'IFC',
+        channel_type: 'network',
+      });
+      expect(credits[1]).not.toHaveProperty('rating');
+      expect(credits[2]).toMatchObject({
+        show_id: 44_933,
+        channel: 'Apple TV',
+        channel_type: 'web_channel',
+        rating: 7.7,
+      });
+      expect(credits[3]).toMatchObject({
+        show_id: 27_845,
+        channel: 'AMC.com',
+        channel_type: 'web_channel',
+        rating: 7,
+      });
+      expect(credits[4]).not.toHaveProperty('channel');
+      expect(credits[4]).not.toHaveProperty('channel_type');
+      expect(credits[4]).not.toHaveProperty('rating');
+      for (const row of credits) {
+        expect(row).not.toHaveProperty('channel_country');
+        expect(row).not.toHaveProperty('network');
+        expect(row).not.toHaveProperty('web_channel');
+      }
+
+      const text = textOf(result);
+      expect(text).toContain('**channel:** Comedy Central');
+      expect(text).toContain('**channel_type:** network');
+      expect(text).toContain('**rating:** 7.6');
+      expect(text).toContain('**channel:** Apple TV');
+      expect(text).toContain('**channel_type:** web_channel');
+      expect(text).toContain('**rating:** 7.7');
+      expect(text).toContain('**channel:** AMC.com');
+      expect(text).toContain('**rating:** 7\n');
+      expect(text).toContain('**channel:** Not available');
+      expect(text).toContain('**channel_type:** Not available');
+      expect(text).toContain('**rating:** Not available');
+    });
+  });
+
+  describe('show_id filter before paging (#29)', () => {
+    it.each(['cast', 'guest', 'crew'] as const)(
+      'filters %s credits by show_id before paging, preserving order and duplicates with zero extra requests',
+      async (kind) => {
+        const route =
+          kind === 'guest'
+            ? 'guestcastcredits?embed[]=episode&embed[]=character'
+            : kind === 'crew'
+              ? 'crewcredits?embed[]=show'
+              : 'castcredits?embed[]=show&embed[]=character';
+        const makeRow = (showId: number, tag: string) =>
+          kind === 'guest'
+            ? {
+                _embedded: {
+                  episode: {
+                    ...rawEpisode({ id: Number(`${showId}${tag.length}`), name: tag }),
+                    _links: { show: { href: `https://api.tvmaze.com/shows/${showId}`, name: tag } },
+                  },
+                },
+              }
+            : {
+                ...(kind === 'crew' ? { type: tag } : {}),
+                _embedded: {
+                  show: rawShow({ id: showId, name: tag }),
+                  ...(kind === 'cast' ? { character: { ...character, name: tag } } : {}),
+                },
+              };
+        const untrustedRow =
+          kind === 'guest'
+            ? {
+                _embedded: {
+                  episode: {
+                    ...rawEpisode({ id: 9999 }),
+                    _links: {
+                      show: { href: 'https://api.tvmaze.com.evil.test/shows/84', name: 'Spoof' },
+                    },
+                  },
+                },
+              }
+            : {};
+
+        getHttp().route({ match: `${BASE}/people/1`, respond: () => Response.json(person) });
+        getHttp().route({
+          match: `${BASE}/people/1/${route}`,
+          respond: () =>
+            Response.json([
+              makeRow(10, 'Other A'),
+              makeRow(84, 'First'),
+              untrustedRow,
+              {},
+              makeRow(84, 'Second'),
+              makeRow(20, 'Other B'),
+              makeRow(84, 'Third'),
+            ]),
+        });
+
+        const page1 = await runToolContract(getPerson, {
+          person_id: 1,
+          credit_kind: kind,
+          show_id: 84,
+          limit: 2,
+        });
+        expect(page1.isError).toBeFalsy();
+        expect(getHttp().calls).toHaveLength(2);
+        expect(page1.structuredContent).toMatchObject({
+          kind: 'person',
+          credit_kind: kind,
+          totalCount: 3,
+          shown: 2,
+          cap: 2,
+          truncated: true,
+          has_more: true,
+        });
+        expect(page1.structuredContent).not.toHaveProperty('show_id');
+        const body1 = page1.structuredContent as {
+          credits: Array<{
+            show_id?: number;
+            character_name?: string;
+            credit_type?: string;
+            episode_name?: string;
+          }>;
+          next_cursor: string;
+        };
+        expect(body1.credits.map((c) => c.show_id)).toEqual([84, 84]);
+        expect(
+          body1.credits.map((c) =>
+            kind === 'guest' ? c.episode_name : kind === 'crew' ? c.credit_type : c.character_name,
+          ),
+        ).toEqual(['First', 'Second']);
+        expect(textOf(page1)).toContain('**show_id:** 84');
+
+        const page2 = await runToolContract(getPerson, {
+          person_id: 1,
+          credit_kind: kind,
+          show_id: 84,
+          cursor: body1.next_cursor,
+          limit: 500,
+        });
+        expect(page2.isError).toBeFalsy();
+        expect(page2.structuredContent).toMatchObject({
+          totalCount: 3,
+          shown: 1,
+          cap: 250,
+          has_more: false,
+        });
+        const body2 = page2.structuredContent as typeof body1 & { notice: string };
+        expect(
+          body2.credits.map((c) =>
+            kind === 'guest' ? c.episode_name : kind === 'crew' ? c.credit_type : c.character_name,
+          ),
+        ).toEqual(['Third']);
+        expect(body2.notice).toContain('exceeds the cap 250');
+
+        const past = await runToolContract(getPerson, {
+          person_id: 1,
+          credit_kind: kind,
+          show_id: 84,
+          cursor: encodeCursor({ offset: 10, limit: 2 }),
+        });
+        expect(past.structuredContent).toMatchObject({
+          credits: [],
+          totalCount: 3,
+          has_more: false,
+        });
+        expect(past.structuredContent).not.toHaveProperty('notice');
+      },
+    );
+
+    it('accepts blank query with person_id and show_id', async () => {
+      getHttp().route({ match: `${BASE}/people/1`, respond: Response.json(person) });
+      getHttp().route({
+        match: `${BASE}/people/1/castcredits?embed[]=show&embed[]=character`,
+        respond: Response.json([{ _embedded: { show: rawShow({ id: 84 }) } }]),
+      });
+      const result = await runToolContract(getPerson, { query: '  ', person_id: 1, show_id: 84 });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ totalCount: 1, credits: [{ show_id: 84 }] });
+    });
+
+    it('suggests omitting show_id on zero matches only when other credits exist for that credit_kind', async () => {
+      getHttp().route({ match: `${BASE}/people/1`, respond: () => Response.json(person) });
+      getHttp().route({
+        match: `${BASE}/people/1/guestcastcredits?embed[]=episode&embed[]=character`,
+        respond: () =>
+          Response.json([
+            {
+              _embedded: {
+                episode: {
+                  ...rawEpisode(),
+                  _links: { show: { href: 'https://api.tvmaze.com/shows/169', name: 'Other' } },
+                },
+              },
+            },
+          ]),
+      });
+
+      const result = await runToolContract(getPerson, {
+        person_id: 1,
+        credit_kind: 'guest',
+        show_id: 999_999,
+        limit: 500,
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        credits: [],
+        totalCount: 0,
+        shown: 0,
+        cap: 250,
+        has_more: false,
+      });
+      const notice = (result.structuredContent as { notice: string }).notice;
+      expect(notice).toContain('999999');
+      expect(notice).toContain('Omit show_id');
+      expect(notice).toContain('credit_kind');
+      expect(notice).toContain('exceeds the cap 250');
+      expect(textOf(result)).toContain('999999');
+      expect(textOf(result)).toContain('Omit show_id');
+    });
+
+    it('does not suggest omitting show_id when the person has zero credits of that credit_kind', async () => {
+      getHttp().route({ match: `${BASE}/people/1`, respond: () => Response.json(person) });
+      getHttp().route({
+        match: `${BASE}/people/1/crewcredits?embed[]=show`,
+        respond: () => Response.json([]),
+      });
+
+      const result = await runToolContract(getPerson, {
+        person_id: 1,
+        credit_kind: 'crew',
+        show_id: 999_999,
+        limit: 500,
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        credits: [],
+        totalCount: 0,
+        shown: 0,
+        cap: 250,
+        has_more: false,
+      });
+      const notice = (result.structuredContent as { notice: string }).notice;
+      expect(notice).toContain('999999');
+      expect(notice).toContain('credit_kind');
+      expect(notice).toContain('exceeds the cap 250');
+      expect(notice).not.toMatch(/omit show_id|remove show_id/i);
+      expect(textOf(result)).toContain('999999');
+      expect(textOf(result)).not.toMatch(/omit show_id|remove show_id/i);
+    });
   });
 
   it('advertises one flat serializable input object', () => {

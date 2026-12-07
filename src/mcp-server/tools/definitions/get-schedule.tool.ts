@@ -25,7 +25,25 @@ import {
   scheduleShowLines,
 } from './shared-schemas.js';
 
+/** Sort key for schedule entries: valid timestamps ascending, undated or unparseable last. */
+function airTimeKey(airstamp: string | undefined): number {
+  if (!airstamp) return Number.POSITIVE_INFINITY;
+  const parsed = Date.parse(airstamp);
+  return Number.isNaN(parsed) ? Number.POSITIVE_INFINITY : parsed;
+}
+
+/** Order schedule entries by air time, preserving relative order among undated rows. */
+function compareByAirTime(
+  a: Pick<ScheduleEntry, 'airstamp'>,
+  b: Pick<ScheduleEntry, 'airstamp'>,
+): number {
+  const ta = airTimeKey(a.airstamp);
+  const tb = airTimeKey(b.airstamp);
+  return ta === tb ? 0 : ta - tb;
+}
+
 export const getSchedule = tool('tvmaze_get_schedule', {
+  title: 'TVmaze Get Schedule',
   description:
     'List television episodes airing on a given date. Scope "linear" covers broadcast and cable networks in one country and can include timed releases on local streaming services. Scope "streaming" covers global services when no country is given, or that country’s local streaming services when one is. Scope "all" merges all three feeds for the selected country. The source caches schedule data for up to an hour, so a same-day listing can lag a late change.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -91,7 +109,7 @@ export const getSchedule = tool('tvmaze_get_schedule', {
       .enum(['linear', 'streaming', 'all'])
       .default('linear')
       .describe(
-        'Which feed to read. "linear" covers broadcast and cable and can include timed local streaming releases. "streaming" selects the local or global web feed based on country. "all" merges the linear, local web, and global web feeds in three upstream requests.',
+        'Which feed to read. "linear" covers broadcast and cable and can include timed local streaming releases. "streaming" selects the local or global web feed based on country. "all" merges the linear, local web, and global web feeds for the selected country.',
       ),
     timezone: z
       .string()
@@ -235,7 +253,7 @@ export const getSchedule = tool('tvmaze_get_schedule', {
       byId.set(entry.id, first ? mergeScheduleCarriers(first, entry) : entry);
     }
     const merged = [...byId.values()];
-    merged.sort((a, b) => (Date.parse(a.airstamp) || 0) - (Date.parse(b.airstamp) || 0));
+    merged.sort(compareByAirTime);
 
     const channel = input.channel || undefined;
     const channelKey = channel?.toLowerCase();

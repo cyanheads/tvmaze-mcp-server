@@ -30,6 +30,21 @@ import {
 const getHttp = installTvmazeToolHarness();
 const EMBED_QS = 'embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons';
 
+/** Collect every JSON Schema `description` attached to a named property in a tool's output. */
+function fieldDescriptions(tool: { output: z.ZodType }, fieldName: string): string[] {
+  const found: string[] = [];
+  const walk = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === fieldName && typeof value === 'object' && value && 'description' in value) {
+        found.push(String((value as { description: unknown }).description));
+      } else walk(value);
+    }
+  };
+  walk(z.toJSONSchema(tool.output));
+  return found;
+}
+
 describe('tvmaze_get_show', () => {
   it('renders literal Markdown names, summary emphasis, links, images, and cursors', () => {
     expect(inline('M*A*S*H [x] \\ <i>')).toBe('M\\*A\\*S\\*H \\[x\\] \\\\ \\<i\\>');
@@ -226,26 +241,8 @@ describe('tvmaze_get_show', () => {
   });
 
   it('describes local_date on every tool that returns an episode for both time_known cases', () => {
-    const localDateDescription = (tool: { output: z.ZodType }) => {
-      const found: string[] = [];
-      const walk = (node: unknown): void => {
-        if (!node || typeof node !== 'object') return;
-        for (const [key, value] of Object.entries(node)) {
-          if (
-            key === 'local_date' &&
-            typeof value === 'object' &&
-            value &&
-            'description' in value
-          ) {
-            found.push(String((value as { description: unknown }).description));
-          } else walk(value);
-        }
-      };
-      walk(z.toJSONSchema(tool.output));
-      return found;
-    };
     for (const tool of [getShow, getEpisodes, getNextEpisode, getSchedule]) {
-      const descriptions = localDateDescription(tool);
+      const descriptions = fieldDescriptions(tool, 'local_date');
       expect(descriptions.length).toBeGreaterThan(0);
       for (const description of descriptions) {
         expect(description).toContain('time_known is true');
@@ -255,7 +252,7 @@ describe('tvmaze_get_show', () => {
     }
   });
 
-  it('renders an empty-row placeholder for a show with no seasons recorded', async () => {
+  it('renders an empty-row placeholder with nine columns for a show with no seasons recorded', async () => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/shows/169?${EMBED_QS}`,
       respond: Response.json(rawShow({ _embedded: { seasons: [] } })),
@@ -264,7 +261,62 @@ describe('tvmaze_get_show', () => {
     const result = await runToolContract(getShow, { show_id: 169 });
     expect(result.structuredContent).toMatchObject({ seasons: [] });
     const text = (result.content[0] as { text: string }).text;
-    expect(text).toContain('Not available');
+    const emptyRow = text.split('\n').find((line) => line.startsWith('| Not available |'));
+    expect(emptyRow).toBeDefined();
+    expect(emptyRow?.split('|').slice(1, -1)).toHaveLength(9);
+  });
+
+  it('exposes airtime and accepts undated episodes on both surfaces', async () => {
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/shows/169?${EMBED_QS}`,
+      respond: Response.json(
+        rawShow({
+          _embedded: {
+            nextepisode: rawEpisode({
+              id: 1_854_101,
+              name: 'Code of Honor',
+              airdate: '',
+              airtime: '19:00',
+              airstamp: null,
+            }),
+            previousepisode: rawEpisode({ id: 19, name: 'Last One', airtime: '22:00' }),
+            seasons: [],
+          },
+        }),
+      ),
+    });
+
+    const result = await runToolContract(getShow, { show_id: 169 });
+    expect(result.isError).toBeFalsy();
+    const sc = result.structuredContent as {
+      next_episode: Record<string, unknown>;
+      previous_episode: Record<string, unknown>;
+    };
+    expect(sc.next_episode).toMatchObject({ id: 1_854_101, time_known: false, airtime: '19:00' });
+    expect(sc.next_episode).not.toHaveProperty('airstamp');
+    expect(sc.next_episode).not.toHaveProperty('local_date');
+    expect(sc.previous_episode).toMatchObject({ id: 19, airtime: '22:00' });
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain('**airtime:** 19:00');
+    expect(text).toContain('**airtime:** 22:00');
+    expect(text).toContain('**airstamp:** Not available');
+  });
+
+  it('describes airtime and premiere-feed local_time on every tool that returns an episode', () => {
+    for (const tool of [getShow, getEpisodes, getNextEpisode, getSchedule]) {
+      const airtimeDescs = fieldDescriptions(tool, 'airtime');
+      expect(airtimeDescs.length).toBeGreaterThan(0);
+      for (const desc of airtimeDescs) {
+        expect(desc).toContain('24-hour clock label');
+        expect(desc).toContain('delayed feeds');
+      }
+      const localTimeDescs = fieldDescriptions(tool, 'local_time');
+      expect(localTimeDescs.length).toBeGreaterThan(0);
+      for (const desc of localTimeDescs) {
+        expect(desc).toContain('premiere-feed instant');
+        expect(desc).toContain('airtime');
+      }
+    }
   });
 
   it('omits next_episode when the embed key is absent (Running mid-hiatus) and emits the notice', async () => {

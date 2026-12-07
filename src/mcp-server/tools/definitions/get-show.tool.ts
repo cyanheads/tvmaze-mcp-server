@@ -23,6 +23,7 @@ import {
 } from './shared-schemas.js';
 
 export const getShow = tool('tvmaze_get_show', {
+  title: 'TVmaze Get Show',
   description:
     'Fetch a television show by its TVmaze id: full profile, weekly broadcast slot, season list, and the previous and next episode when the source has them. This is the entry point for an id returned by tvmaze_search_shows or tvmaze_lookup_show. For the episode list itself use tvmaze_get_episodes, and for credits use tvmaze_get_cast.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -141,7 +142,7 @@ export const getShow = tool('tvmaze_get_show', {
       '## Seasons',
     );
     lines.push(...SEASON_TABLE_HEADER);
-    if (result.seasons.length === 0) lines.push(`| ${NOT_AVAILABLE} | | | | | | |`);
+    if (result.seasons.length === 0) lines.push(`| ${NOT_AVAILABLE} | | | | | | | | |`);
     for (const season of result.seasons) lines.push(seasonRow(season));
 
     if (result.next_episode) {

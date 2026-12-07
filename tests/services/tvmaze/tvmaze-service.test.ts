@@ -6,6 +6,7 @@
  * @module tests/services/tvmaze/tvmaze-service.test
  */
 
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createFetchMock, createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -327,6 +328,117 @@ describe('normalizeEpisode — air time resolution', () => {
     );
     expect(episode.local_date).toBe('2026-07-16');
     expect(episode.local_time).toContain('02:00');
+  });
+
+  it('exposes trimmed airtime when non-empty and omits it when blank, null, or absent', () => {
+    expect(normalizeEpisode(rawEpisode({ airtime: ' 20:30 ' }), 'UTC').airtime).toBe('20:30');
+    for (const airtime of ['', '   ', null] as const) {
+      const episode = normalizeEpisode(rawEpisode({ airtime }), 'UTC');
+      expect(episode).not.toHaveProperty('airtime');
+      expect(episode.time_known).toBe(false);
+    }
+    const { airtime: _omitted, ...withoutAirtime } = rawEpisode();
+    const absent = normalizeEpisode(withoutAirtime, 'UTC');
+    expect(absent).not.toHaveProperty('airtime');
+    expect(absent.time_known).toBe(false);
+  });
+
+  it('handles undated episodes with null/blank airstamp and airdate without epoch 1970 or TypeError', () => {
+    // Live shape: show 10643 S1E3 ("Code of Honor") — airdate "", airtime "19:00", airstamp null.
+    const undatedWithAirtime = normalizeEpisode(
+      rawEpisode({
+        id: 1_854_101,
+        name: 'Code of Honor',
+        airdate: '',
+        airtime: '19:00',
+        airstamp: null,
+      }),
+      'UTC',
+    );
+    expect(undatedWithAirtime.time_known).toBe(false);
+    expect(undatedWithAirtime.airtime).toBe('19:00');
+    expect(undatedWithAirtime).not.toHaveProperty('airstamp');
+    expect(undatedWithAirtime).not.toHaveProperty('airdate');
+    expect(undatedWithAirtime).not.toHaveProperty('local_date');
+    expect(undatedWithAirtime).not.toHaveProperty('local_time');
+
+    // Live shape: show 82 S8 special ("Greatest Moments") — airdate "", airtime "", airstamp null.
+    const undatedSpecial = normalizeEpisode(
+      rawEpisode({
+        id: 1_636_493,
+        name: 'Greatest Moments',
+        number: null,
+        type: 'insignificant_special',
+        airdate: '',
+        airtime: '',
+        airstamp: null,
+      }),
+      'UTC',
+    );
+    expect(undatedSpecial.time_known).toBe(false);
+    expect(undatedSpecial).not.toHaveProperty('airstamp');
+    expect(undatedSpecial).not.toHaveProperty('airdate');
+    expect(undatedSpecial).not.toHaveProperty('airtime');
+    expect(undatedSpecial).not.toHaveProperty('local_date');
+    expect(undatedSpecial).not.toHaveProperty('local_time');
+
+    // Null/absent airdate alongside null airstamp must not throw TypeError.
+    const { airdate: _omittedAirdate, ...withoutAirdate } = rawEpisode({
+      airtime: null,
+      airstamp: null,
+    });
+    for (const raw of [
+      rawEpisode({ airdate: null, airtime: null, airstamp: null }),
+      withoutAirdate,
+    ]) {
+      const allNull = normalizeEpisode(raw, 'UTC');
+      expect(allNull.time_known).toBe(false);
+      expect(allNull).not.toHaveProperty('airstamp');
+      expect(allNull).not.toHaveProperty('local_date');
+      expect(allNull).not.toHaveProperty('local_time');
+    }
+
+    // Null airstamp with a real airdate keeps airdate as local_date, time_known false.
+    const dateOnly = normalizeEpisode(
+      rawEpisode({ airdate: '2026-09-18', airtime: '', airstamp: null }),
+      'America/Los_Angeles',
+    );
+    expect(dateOnly.time_known).toBe(false);
+    expect(dateOnly.airdate).toBe('2026-09-18');
+    expect(dateOnly.local_date).toBe('2026-09-18');
+    expect(dateOnly).not.toHaveProperty('airstamp');
+    expect(dateOnly).not.toHaveProperty('local_time');
+
+    // Empty-string airstamp with non-empty airtime must not fabricate a date or time.
+    const blankAirstamp = normalizeEpisode(
+      rawEpisode({ airdate: '', airtime: '20:00', airstamp: '' }),
+      'UTC',
+    );
+    expect(blankAirstamp.time_known).toBe(false);
+    expect(blankAirstamp.airtime).toBe('20:00');
+    expect(blankAirstamp).not.toHaveProperty('airstamp');
+    expect(blankAirstamp).not.toHaveProperty('local_date');
+    expect(blankAirstamp).not.toHaveProperty('local_time');
+
+    // Valid airstamp with missing airdate and empty airtime falls back to airstamp's YYYY-MM-DD prefix.
+    const stampPrefixFallback = normalizeEpisode(
+      rawEpisode({ airdate: '', airtime: '', airstamp: '2026-09-18T12:00:00+00:00' }),
+      'America/Los_Angeles',
+    );
+    expect(stampPrefixFallback.time_known).toBe(false);
+    expect(stampPrefixFallback.airstamp).toBe('2026-09-18T12:00:00+00:00');
+    expect(stampPrefixFallback.local_date).toBe('2026-09-18');
+    expect(stampPrefixFallback).not.toHaveProperty('local_time');
+
+    // Unparseable airstamp with blank airdate must not slice garbage into local_date.
+    const bogusAirstamp = normalizeEpisode(
+      rawEpisode({ airdate: '', airtime: '20:00', airstamp: 'not-a-timestamp' }),
+      'UTC',
+    );
+    expect(bogusAirstamp.time_known).toBe(false);
+    expect(bogusAirstamp.airstamp).toBe('not-a-timestamp');
+    expect(bogusAirstamp).not.toHaveProperty('local_date');
+    expect(bogusAirstamp).not.toHaveProperty('local_time');
   });
 });
 
@@ -726,6 +838,160 @@ describe('TvmazeService HTTP boundary', () => {
     expect(guestCast).toBeNull();
   });
 
+  it('getPersonCredits projects channel, channel_type, and rating on cast and crew without leaking carrier objects (#31)', async () => {
+    http.route({
+      match: `${BASE_URL}/people/39582/crewcredits?embed[]=show`,
+      respond: Response.json([
+        {
+          type: 'Executive Producer',
+          _embedded: {
+            show: rawShow({
+              id: 1728,
+              name: 'Big Time in Hollywood, FL',
+              rating: { average: 7.6 },
+              network: {
+                id: 23,
+                name: 'Comedy Central',
+                country: { name: 'United States', code: 'US', timezone: 'America/New_York' },
+              },
+              webChannel: null,
+            }),
+          },
+        },
+        {
+          type: 'Executive Producer',
+          _embedded: {
+            show: rawShow({
+              id: 6778,
+              name: 'The Birthday Boys',
+              rating: { average: null },
+              network: {
+                id: 65,
+                name: 'IFC',
+                country: { name: 'United States', code: 'US', timezone: 'America/New_York' },
+              },
+              webChannel: null,
+            }),
+          },
+        },
+        {
+          type: 'Executive Producer',
+          _embedded: {
+            show: rawShow({
+              id: 44_933,
+              name: 'Severance',
+              rating: { average: 7.7 },
+              network: null,
+              webChannel: { id: 310, name: 'Apple TV', country: null },
+            }),
+          },
+        },
+        {
+          type: 'Executive Producer',
+          _embedded: {
+            show: rawShow({
+              id: 99_001,
+              name: 'Blank Carrier Show',
+              rating: null,
+              network: { id: 1, name: '   ', country: null },
+              webChannel: { id: 2, name: '', country: null },
+            }),
+          },
+        },
+      ]),
+    });
+    http.route({
+      match: `${BASE_URL}/people/14245/castcredits?embed[]=show&embed[]=character`,
+      respond: Response.json([
+        {
+          self: false,
+          voice: false,
+          _embedded: {
+            show: rawShow({
+              id: 27_845,
+              name: 'Breaking Bad: Original Minisodes',
+              rating: { average: 7 },
+              network: {
+                id: 20,
+                name: 'AMC',
+                country: { name: 'United States', code: 'US', timezone: 'America/New_York' },
+              },
+              webChannel: {
+                id: 142,
+                name: 'AMC.com',
+                country: { name: 'United States', code: 'US', timezone: 'America/New_York' },
+              },
+            }),
+          },
+        },
+      ]),
+    });
+    http.route({
+      match: `${BASE_URL}/people/14245/guestcastcredits?embed[]=episode&embed[]=character`,
+      respond: Response.json([
+        {
+          self: false,
+          voice: true,
+          _embedded: {
+            episode: {
+              ...rawEpisode({ id: 5665, rating: { average: 8.1 } }),
+              _links: { show: { href: 'https://api.tvmaze.com/shows/84', name: 'Family Guy' } },
+            },
+          },
+        },
+      ]),
+    });
+
+    const svc = service();
+    const ctx = createMockContext();
+    const crew = await svc.getPersonCredits(39_582, 'crew', ctx);
+    expect(crew).toHaveLength(4);
+    expect(crew[0]).toMatchObject({
+      show_id: 1728,
+      channel: 'Comedy Central',
+      channel_type: 'network',
+      rating: 7.6,
+    });
+    expect(crew[1]).toMatchObject({
+      show_id: 6778,
+      channel: 'IFC',
+      channel_type: 'network',
+    });
+    expect(crew[1]).not.toHaveProperty('rating');
+    expect(crew[2]).toMatchObject({
+      show_id: 44_933,
+      channel: 'Apple TV',
+      channel_type: 'web_channel',
+      rating: 7.7,
+    });
+    expect(crew[3]).not.toHaveProperty('channel');
+    expect(crew[3]).not.toHaveProperty('channel_type');
+    expect(crew[3]).not.toHaveProperty('rating');
+    for (const row of crew) {
+      expect(row).not.toHaveProperty('channel_country');
+      expect(row).not.toHaveProperty('network');
+      expect(row).not.toHaveProperty('web_channel');
+    }
+
+    const cast = await svc.getPersonCredits(14_245, 'cast', ctx);
+    expect(cast[0]).toMatchObject({
+      show_id: 27_845,
+      channel: 'AMC.com',
+      channel_type: 'web_channel',
+      rating: 7,
+    });
+    expect(cast[0]).not.toHaveProperty('channel_country');
+    expect(cast[0]).not.toHaveProperty('network');
+    expect(cast[0]).not.toHaveProperty('web_channel');
+
+    const guest = await svc.getPersonCredits(14_245, 'guest', ctx);
+    expect(guest[0]).toMatchObject({ show_id: 84, episode_id: 5665 });
+    expect(guest[0]).not.toHaveProperty('channel');
+    expect(guest[0]).not.toHaveProperty('channel_type');
+    expect(guest[0]).not.toHaveProperty('rating');
+    expect(http.calls).toHaveLength(3);
+  });
+
   it('caches an identical URL — the second call makes no new fetch', async () => {
     http.route({ match: `${BASE_URL}/shows/169/cast`, respond: Response.json([rawCastCredit()]) });
     const svc = service({ cacheTtlS: 300 });
@@ -814,6 +1080,23 @@ describe('TvmazeService HTTP boundary', () => {
     expect(hits).toHaveLength(1);
     expect(attempts).toBe(2);
   }, 10_000);
+
+  it('preserves a non-retryable ServiceUnavailable (HTTP 501) without retrying or rewrapping as retryable', async () => {
+    http.route({
+      match: `${BASE_URL}/search/shows?q=not-implemented`,
+      respond: new Response('Not Implemented', { status: 501 }),
+    });
+
+    const err = await service()
+      .searchShows('not-implemented', createMockContext())
+      .catch((error: unknown) => error);
+    expect(http.calls).toHaveLength(1);
+    expect(err).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { status: 501, retryable: false },
+    });
+    expect((err as { data?: { reason?: string } }).data?.reason).not.toBe('search_unavailable');
+  });
 
   // Full retry-exhaustion (the *_unavailable reasons) is covered at the tool
   // level in each tool's own test file — it exercises the identical

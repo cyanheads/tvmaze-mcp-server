@@ -13,7 +13,7 @@
 | `tvmaze_get_episodes` | List a show's episodes with air times, runtimes, and summaries, scoped to one season, one air date, or across the whole run. | `show_id`, `season`\|`air_date`, `include_specials`, `limit`, `cursor`, `timezone` | `readOnlyHint`, `idempotentHint`, `openWorldHint` |
 | `tvmaze_get_schedule` | List episodes airing on a date — broadcast and cable networks in one country, global streaming services, or both; optionally filter one channel. | `date`, `country`, `scope`, `timezone`, `channel`, `limit`, `cursor` | `readOnlyHint`, `idempotentHint`, `openWorldHint` |
 | `tvmaze_get_cast` | List a show's main cast with characters, or the guest cast for one episode, optionally with crew; filter names before paging. | `scope`, `show_id`\|`episode_id`, `include_crew`, `name`, `limit`, `cursor` | `readOnlyHint`, `idempotentHint`, `openWorldHint` |
-| `tvmaze_get_person` | Search names for person candidates, then page one selected person's cast, guest, or crew credits. | `query`\|`person_id`, `credit_kind`, `limit`, `cursor` | `readOnlyHint`, `idempotentHint`, `openWorldHint` |
+| `tvmaze_get_person` | Search names for person candidates, then page one selected person's cast, guest, or crew credits, optionally filtered to one show. | `query`\|`person_id`, `credit_kind`, `show_id`, `limit`, `cursor` | `readOnlyHint`, `idempotentHint`, `openWorldHint` |
 
 Every tool is read-only against a public API, so each declares `annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true }` and omits `destructiveHint` (the `annotation-coherence` lint rejects it on a read-only tool). No tool declares `auth` scopes — see Design Decisions.
 
@@ -136,11 +136,12 @@ const Episode = z.object({
   season: z.number().describe('Season number as TVmaze numbers it. Daily shows commonly use the calendar year.'),
   number: z.number().optional().describe('Episode number within the season. Absent on a special — the source leaves every special unnumbered.'),
   type: z.string().describe('Episode classification: "regular", "significant_special", or "insignificant_special". Anything other than "regular" is a special; tvmaze_get_episodes leaves specials out unless include_specials is set.'),
-  airstamp: z.string().describe('Air time as an ISO 8601 UTC timestamp. Authoritative — compute from this field and nothing else.'),
+  airstamp: z.string().optional().describe('Air time as an ISO 8601 UTC timestamp. Authoritative when present — compute from this field and nothing else. Absent when the source records no timestamp (undated episodes).'),
   airdate: z.string().optional().describe('TVmaze date label (YYYY-MM-DD): the programming day or announced release date.'),
-  local_date: z.string().describe('Calendar date the episode airs, ISO 8601 (YYYY-MM-DD). When time_known is true, the date in the requested timezone. When time_known is false, the source’s own announced air date, not timezone-converted — the same in every timezone.'),
-  local_time: z.string().optional().describe('Clock time in the requested timezone, e.g. "2026-09-19 20:00 PDT". Absent when the source record carries no broadcast time.'),
-  time_known: z.boolean().describe('False when the source record carries no broadcast time — common for global streaming releases. The timestamp is then a placeholder; report the date only and do not state a clock time.'),
+  airtime: z.string().optional().describe('TVmaze source 24-hour clock label (e.g. "20:30", "23:35"), read in the carrier’s timezone (network.timezone or web_channel.timezone). Regional delayed feeds may air at this same local clock time. Absent when no broadcast time is recorded.'),
+  local_date: z.string().optional().describe('Calendar date the episode airs, ISO 8601 (YYYY-MM-DD). When time_known is true, the date in the requested timezone. When time_known is false, the source’s own announced air date, not timezone-converted — the same in every timezone. Absent when the source records neither a timestamp nor an airdate.'),
+  local_time: z.string().optional().describe('Converted premiere-feed instant (airstamp) in the requested timezone, e.g. "2026-09-19 20:00 PDT". Regional delayed feeds may air at the local clock time in airtime rather than simultaneously with the premiere feed. Absent when the source record carries no broadcast time or no timestamp.'),
+  time_known: z.boolean().describe('False when the source record carries no broadcast time or no timestamp — common for global streaming releases and undated episodes. Any timestamp present is then a placeholder; report the date only when available and do not state a clock time.'),
   runtime_minutes: z.number().optional().describe('Episode runtime in minutes.'),
   rating: z.number().optional().describe('Community rating from 0 to 10. Absent when too few users have rated the episode.'),
   image_url: z.string().optional().describe('Episode still image URL at original resolution.'),
@@ -179,7 +180,7 @@ const CastCredit = z.object({
 
 **Why `type` is `z.string()` and not `z.enum`.** Three values were observed across every probed feed, but an output `z.enum` that meets a fourth fails the effective-output parse and takes the whole call down, for no benefit to a reader that treats the field as a label either way. The three known values are named in the `.describe()`; the specials filter tests `type !== 'regular'`, so a new value classifies correctly without a schema change.
 
-**The `time_known` rule, applied everywhere an episode is rendered.** When the upstream `airtime` is a non-empty string, convert `airstamp` into the requested timezone and populate `local_date` + `local_time`, `time_known: true`. When `airtime` is the empty string, set `time_known: false`, set `local_date` to the upstream `airdate` verbatim, and omit `local_time` — the `airstamp` on those records is a synthetic placeholder (measured: 117 of 133 such rows in one day's streaming feed sit at exactly `T12:00:00+00:00`), so converting it manufactures a clock time that was never announced.
+**The `time_known` rule, applied everywhere an episode is rendered.** When the upstream `airtime` is non-empty and `airstamp` is a valid non-empty timestamp, convert `airstamp` into the requested timezone and populate `local_date` + `local_time`, `time_known: true`, alongside the source `airtime` label. When `airtime` is blank/null or `airstamp` is null/blank/unparseable (for example undated episodes with `airstamp: null`, `airdate: ""`), set `time_known: false`, omit `local_time`, emit `local_date` only when a non-empty `airdate` or valid `airstamp` exists, and omit `airstamp` when null/blank — `airstamp` on untimed streaming rows is a synthetic placeholder (measured: 117 of 133 such rows in one day's streaming feed sit at exactly `T12:00:00+00:00`), and `new Date(null)` would otherwise fabricate Unix epoch `1970-01-01`.
 
 ---
 
@@ -348,12 +349,16 @@ output: z.object({
 }),
 ```
 
+| Enrichment field | Populated via | Meaning |
+|:--|:--|:--|
+| `notice` | `ctx.enrich.notice(...)` | Fires only on a hit (`found: true`) when `next_episode.time_known` is `true`, `detail.show.schedule_timezone` is defined, and `timezone !== detail.show.schedule_timezone`: states that `local_time` converts TVmaze's premiere-feed instant from `<schedule_timezone>` into `<timezone>` and that regional delayed feeds may air at `airtime` locally. |
+
 Miss guidance, by outcome:
 
 | `miss_reason` | `guidance` |
 |:--|:--|
 | `show_not_found` | `No show matched "<title>". Call tvmaze_search_shows with the title to see the closest matches and their TVmaze ids, then call again with by "id".` |
-| `no_scheduled_episode` | `<name> is <status> and has no episode on the schedule. previous_episode carries the most recent air date; call tvmaze_get_show later to check whether a new episode has been announced.` |
+| `no_scheduled_episode` | `<name> has status <status> and has no episode on the schedule.` (or `<name> has no production status recorded and has no episode on the schedule.` when status is absent). Appends `previous_episode carries the most recent air date.` when `previous_episode` is present, and drops the `call tvmaze_get_show later…` check-back clause when `status === "Ended"`. |
 
 Error contract:
 
@@ -456,7 +461,7 @@ description: 'List television episodes airing on a given date. Scope "linear" co
 input: z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Date to list, ISO 8601 (YYYY-MM-DD). Defaults to today in the requested timezone.'),
   country: z.string().regex(/^[A-Za-z]{2}$/).optional().describe('ISO 3166-1 alpha-2 country code, e.g. "US", "GB", "JP". The United Kingdom is "GB". Required in effect for scopes "linear" and "all" — omitted, it falls back to the server-configured country. For scope "streaming", omitting it selects global streaming services rather than one country’s local ones.'),
-  scope: z.enum(['linear', 'streaming', 'all']).default('linear').describe('Which feed to read. "linear" is broadcast and cable networks; "streaming" is streaming services; "all" merges both and costs three upstream requests.'),
+  scope: z.enum(['linear', 'streaming', 'all']).default('linear').describe('Which feed to read. "linear" covers broadcast and cable and can include timed local streaming releases. "streaming" selects the local or global web feed based on country. "all" merges the linear, local web, and global web feeds for the selected country.'),
   timezone: z.string().regex(/^[A-Za-z0-9_+\-]+(\/[A-Za-z0-9_+\-]+){0,2}$/).optional().describe('IANA timezone name for the air times, e.g. "America/Los_Angeles". Defaults to the server-configured timezone. Also decides what "today" means when date is omitted.'),
   channel: z.string().trim().optional().describe('Exact network or web channel name, case-insensitive. Matches either recorded carrier before paging. Blank means all channels.'),
   limit: z.number().int().min(1).default(50).describe('Maximum entries to return in this call. Requests above 250 are clamped to 250. Applies to every page, including a call that passes cursor. A full day in one country runs to roughly 50 broadcast entries and over 120 global streaming entries.'),
@@ -582,11 +587,11 @@ Error contract:
 
 ### 8. `tvmaze_get_person`
 
-One flat input accepts exactly one nonblank `query` or positive `person_id`. Name searches return compact candidates (id, name, url, optional country/birthday/image and real match_score), even for one match; they never auto-select. Empty search succeeds; ten candidates disclose a possible source cap, suggest narrowing, and provide no cursor. Explicit credit_kind, limit, or cursor on a query fails validation.
+One flat input accepts exactly one nonblank `query` or positive `person_id`. Name searches return compact candidates (id, name, url, optional country/birthday/image and real match_score), even for one match; they never auto-select. Empty search succeeds; ten candidates disclose a possible source cap, suggest narrowing, and provide no cursor. Explicit `credit_kind`, `show_id`, `limit`, or `cursor` on a nonblank `query` fails validation.
 
-The id arm fetches the person profile and only the selected credit_kind (cast by default, guest, or crew). Output uses kind search/person with independent optional arms: candidates, or person plus credit_kind, credits, has_more, and optional next_cursor. Credits use shared default-50, ceiling-250 paging and preserve source order and duplicates. Missing people fail as person_not_found with name-search recovery; no credits is an empty success. Search retry exhaustion carries person_search_unavailable with a retry hint.
+The id arm fetches the person profile and only the selected `credit_kind` (`cast` by default, `guest`, or `crew`), optionally filtering to one positive integer `show_id` in memory before paging (`show_id` is filter-only, matching `channel` and `name`). Output uses kind search/person with independent optional arms: candidates, or person plus `credit_kind`, `credits`, `has_more`, and optional `next_cursor`. Credits use shared default-50, ceiling-250 paging and preserve source order and duplicates. Missing people fail as `person_not_found` with name-search recovery; no credits (or zero matches for `show_id`, with notices distinguishing empty credit kind vs unmatched `show_id`) is an empty success. Search retry exhaustion carries `person_search_unavailable` with a retry hint.
 
-Credit rows contain available show/episode/character ids, names and URLs, crew credit_type, and as_self / voice_only flags. Cast and crew project show_premiered, show_ended, and show_status from the show embed. Guest credits project season, episode_number, and the source airdate label from the episode embed. No credit triggers hydration. The embedded episode's canonical show link supplies show_id and optional title. Links must have the canonical TVmaze API origin or configured API origin, no credentials/query/fragment, and exact /shows/<positive digits> paths. Missing or malformed links omit show identity. Public show URLs omit a fabricated slug. The selected caller id determines the credit request path.
+Credit rows contain available show/episode/character ids, names and URLs, crew `credit_type`, and `as_self` / `voice_only` flags. Cast and crew project `show_premiered`, `show_ended`, `show_status`, `channel`, `channel_type` (via `selectedCarrier(carriersOf(show), 'web_channel')`, omitting `channel_country`, `network`, and `web_channel`), and `rating` (when numeric) from the show embed. Guest credits project `season`, `episode_number`, and the source `airdate` label from the episode embed (and omit `channel`/`channel_type`/`rating` because `guestcastcredits` rejects `embed[]=show` with HTTP 400). No credit triggers hydration. The embedded episode's canonical show link supplies `show_id` and optional title. Links must have the canonical TVmaze API origin or configured API origin, no credentials/query/fragment, and exact `/shows/<positive digits>` paths. Missing or malformed links omit show identity. Public show URLs omit a fabricated slug. The selected caller id determines the credit request path.
 
 Person search stays separate from show search because names identify different entities. Fetching one credit kind keeps a focused call from paying for unrelated lists. Both result arms render every returned field and retain attribution URLs.
 
@@ -630,7 +635,7 @@ The pacer's cooldown gate honors `Retry-After` and closes for every queued calle
 | Country code | Uppercase; map `UK` → `GB` (verified: `UK` returns 422, `GB` and lowercase `gb` both succeed). Unambiguous and meaning-preserving, so normalize rather than reject. |
 | Show nesting | Linear schedule rows nest the show at `entry.show`; streaming rows nest it at `entry._embedded.show` and never carry a top-level `show`. Normalize both to one shape. |
 | Channel | `webChannel` when present, else `network`, else absent — a streaming feed row can carry only a `network` (verified). `channel_type` records which one was used. |
-| Air time | Convert `airstamp` with `Intl.DateTimeFormat` on the requested IANA zone. Never compose `airdate` + `airtime`. When `airtime` is `''`, emit `time_known: false`, `local_date` from `airdate`, and no `local_time`. |
+| Air time | Convert `airstamp` with `Intl.DateTimeFormat` on the requested IANA zone when both `airtime` and a valid `airstamp` are present; preserve `airtime` as an optional clock label. Never compose `airdate` + `airtime`. When `airtime` is blank/null or `airstamp` is null/blank/unparseable, emit `time_known: false`, omit `local_time`, emit `local_date` only when a non-empty `airdate` or valid `airstamp` exists, and omit `airstamp` when null/blank. |
 | Timezone validation | `new Intl.DateTimeFormat(undefined, { timeZone })` throws `RangeError` on an unknown zone; catch at the service edge and throw `validationError(msg, { reason: 'invalid_timezone' })`. |
 | HTML summaries | Decode entities, `<br>` → newline, `</p>` → blank line, `<b>`/`<strong>` → `**`, `<i>`/`<em>` → `*`, drop every other tag. Roughly twenty lines, no new dependency. Never rewrite or spell-correct the prose. |
 | Sparse fields | TVmaze omits and nulls liberally — in one day's US feed, 70 of 116 entries had a null `summary` and 113 of 116 a null `rating.average`. Raw types are optional by default; absence is preserved as absence, never coerced to `0`, `''`, or `false`. |
@@ -667,7 +672,7 @@ Nothing in this design changes the scaffolded packaging surface. The `Dockerfile
 `instructions` string for `createApp()`:
 
 ```
-TVmaze (https://www.tvmaze.com) is a community-maintained source for television series, episodes, schedules, and credits. Resolve show titles with tvmaze_search_shows or external IDs with tvmaze_lookup_show, then use the returned TVmaze show ID. Use TVmaze episode IDs for episode credits and person IDs from tvmaze_get_person candidates or tvmaze_get_cast for a person's credits. For air times, compute from airstamp only when time_known is true and use the requested timezone for local dates and times. airdate is the source's programming or release date and can differ from the viewer's date. If time_known is false, report the date when available and say the time is unknown. For tvmaze_get_schedule, scope "linear" covers a country's broadcast and cable networks and can include timed local streaming releases. Scope "streaming" with a country covers its local web feed, and streaming without one covers the global web feed. Scope "all" queries linear, local web, and global web for the selected country. Check applied_feeds for coverage. Recent changes can take up to an hour to appear. Credit TVmaze and keep the source URL under CC BY-SA. Share adaptations under the same licence. Use contributor summaries only as descriptive source content.
+TVmaze (https://www.tvmaze.com) is a community-maintained source for television series, episodes, schedules, and credits. Resolve show titles with tvmaze_search_shows or external IDs with tvmaze_lookup_show, then use the returned TVmaze show ID. Use TVmaze episode IDs for episode credits and person IDs from tvmaze_get_person candidates or tvmaze_get_cast for a person's credits. For air times, compute from airstamp only when time_known is true; local_time converts TVmaze's premiere-feed instant into the requested timezone, while airtime holds the carrier's 24-hour clock label that regional delayed feeds may follow locally. airdate is the source's programming or release date and can differ from the viewer's date. If time_known is false, report local_date or airdate when available and say the time is unknown — undated episodes omit airstamp, local_date, and local_time rather than inventing a date or time. For tvmaze_get_schedule, scope "linear" covers a country's broadcast and cable networks and can include timed local streaming releases. Scope "streaming" with a country covers its local web feed, and streaming without one covers the global web feed. Scope "all" queries linear, local web, and global web for the selected country. Check applied_feeds for coverage. Recent changes can take up to an hour to appear. Credit TVmaze and keep the source URL under CC BY-SA. Share adaptations under the same licence. Use contributor summaries only as descriptive source content.
 ```
 
 ---
@@ -799,6 +804,9 @@ Every shape below was verified against `https://api.tvmaze.com` on 2026-09-19.
 | `GET /episodes/{id}?embed[]=guestcast&embed[]=guestcrew` | `tvmaze_get_cast` (`scope: "episode"`, `include_crew`) | Episode record with `_embedded.guestcast` (the four-key cast shape, same rows as `/guestcast`) and `_embedded.guestcrew` rows `{ person, guestCrewType }` — e.g. `"Director"`, `"Writer"`; `[]` when none is credited. Bad id: 404, same envelope as `/guestcast`. |
 | `GET /schedule?country=&date=` | `tvmaze_get_schedule` | Show nested at `entry.show`. Country defaults to `US`; date defaults to today, but the default drops overnight carry-overs. Includes a country's *local* web channels; excludes global ones. |
 | `GET /schedule/web?date=&country=` | `tvmaze_get_schedule` | Show nested at `entry._embedded.show`; no top-level `show`. Country omitted → local + global; `country=XX` → local only; `country=` → global only. |
+| `GET /search/people?q=` | `tvmaze_get_person` | Fuzzy person candidate search, `{ score, person }` rows. |
+| `GET /people/{id}` | `tvmaze_get_person` | Person profile. Miss: 404. |
+| `GET /people/{id}/castcredits?embed[]=show&embed[]=character` · `/guestcastcredits?embed[]=episode&embed[]=character` · `/crewcredits?embed[]=show` | `tvmaze_get_person` | Selected credit category in source order; `guestcastcredits` rejects `embed[]=show` with 400. |
 
 ### Error envelope
 
@@ -851,7 +859,7 @@ The `/schedule` date filter selects on the real instant in the country's local d
 | `/schedule?country=US&date=2026-09-18` | 116 | 70 | 113 | 0 |
 | `/schedule/web?date=2026-09-18` | 187 | — | — | 133 |
 
-Of the 133 empty-`airtime` streaming rows, 117 carry an `airstamp` of exactly `T12:00:00+00:00` and every one of those belongs to a global web channel. `airstamp` itself was never null in any probed response.
+Of the 133 empty-`airtime` streaming rows, 117 carry an `airstamp` of exactly `T12:00:00+00:00` and every one of those belongs to a global web channel. On episode listings, undated episodes can carry `airstamp: null` and `airdate: ""` (e.g. show 10643 S1E3, which carries `airtime: "19:00"`, and show 82 S8 special `1636493`, which carries `airtime: ""`).
 
 ### Country semantics on `/schedule/web`, measured for `date=2026-09-18`
 

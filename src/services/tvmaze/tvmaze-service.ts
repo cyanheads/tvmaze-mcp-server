@@ -206,22 +206,27 @@ export function todayIn(timeZone: string): string {
 /**
  * Resolve an episode's air time into the requested zone.
  *
- * An empty upstream `airtime` means TVmaze holds no announced broadcast time —
- * the accompanying `airstamp` is then a placeholder (a global streaming release
- * commonly sits at exactly `T12:00:00+00:00`), so converting it would invent a
- * clock time that was never published. Those rows report the upstream `airdate`
- * and no `local_time`.
+ * An empty upstream `airtime` or missing/unparseable `airstamp` means TVmaze
+ * holds no usable broadcast instant — an accompanying `airstamp` with no
+ * `airtime` is a placeholder (a global streaming release commonly sits at
+ * `T12:00:00+00:00`), and `new Date(null)` would silently yield the Unix epoch
+ * `1970-01-01`. Those rows report `time_known: false`, omit `local_time`, and
+ * carry `local_date` only when a non-empty `airdate` (or a valid `airstamp`'s
+ * `YYYY-MM-DD` prefix) is present.
  */
 function resolveAirTime(
-  raw: Pick<RawEpisode, 'airstamp' | 'airtime' | 'airdate'>,
+  raw: { airdate: string; airtime: string; airstamp: string },
   timeZone: string,
 ): Pick<Episode, 'local_date' | 'local_time' | 'time_known'> {
-  const announced = typeof raw.airtime === 'string' && raw.airtime.trim().length > 0;
-  const instant = new Date(raw.airstamp);
-  const fallbackDate = raw.airdate ?? raw.airstamp.slice(0, 10);
+  const instant = raw.airstamp ? new Date(raw.airstamp) : undefined;
+  const validInstant = instant !== undefined && !Number.isNaN(instant.getTime());
 
-  if (!announced || Number.isNaN(instant.getTime())) {
-    return { local_date: fallbackDate, time_known: false };
+  if (!raw.airtime || !validInstant) {
+    const fallbackDate = raw.airdate || (validInstant ? raw.airstamp.slice(0, 10) : undefined);
+    return {
+      ...(fallbackDate ? { local_date: fallbackDate } : {}),
+      time_known: false,
+    };
   }
 
   const parts = zonedParts(instant, timeZone);
@@ -366,6 +371,9 @@ export function normalizeShowProfile(raw: RawShow): ShowProfile {
 /** Normalize an episode record, resolving its air time into `timeZone`. */
 export function normalizeEpisode(raw: RawEpisode, timeZone: string): Episode {
   const summary = raw.summary ? stripHtml(raw.summary) : '';
+  const airdate = typeof raw.airdate === 'string' ? raw.airdate.trim() : '';
+  const airtime = typeof raw.airtime === 'string' ? raw.airtime.trim() : '';
+  const airstamp = typeof raw.airstamp === 'string' ? raw.airstamp.trim() : '';
   return {
     id: raw.id,
     name: raw.name,
@@ -373,9 +381,10 @@ export function normalizeEpisode(raw: RawEpisode, timeZone: string): Episode {
     season: raw.season,
     ...(typeof raw.number === 'number' ? { number: raw.number } : {}),
     type: raw.type,
-    ...(raw.airdate?.trim() ? { airdate: raw.airdate } : {}),
-    airstamp: raw.airstamp,
-    ...resolveAirTime(raw, timeZone),
+    ...(airdate ? { airdate } : {}),
+    ...(airtime ? { airtime } : {}),
+    ...(airstamp ? { airstamp } : {}),
+    ...resolveAirTime({ airdate, airtime, airstamp }, timeZone),
     ...(typeof raw.runtime === 'number' ? { runtime_minutes: raw.runtime } : {}),
     ...(typeof raw.rating?.average === 'number' ? { rating: raw.rating.average } : {}),
     ...(raw.image?.original ? { image_url: raw.image.original } : {}),
@@ -462,6 +471,7 @@ function normalizePersonCredit(raw: RawPersonCredit, configuredOrigin: string): 
       ? /^\/shows\/([1-9]\d*)$/.exec(url.pathname)
       : null;
   const linkedId = match ? Number(match[1]) : undefined;
+  const selected = show ? selectedCarrier(carriersOf(show), 'web_channel') : undefined;
   return {
     ...(show
       ? {
@@ -471,6 +481,8 @@ function normalizePersonCredit(raw: RawPersonCredit, configuredOrigin: string): 
           ...(show.premiered?.trim() ? { show_premiered: show.premiered } : {}),
           ...(show.ended?.trim() ? { show_ended: show.ended } : {}),
           ...(show.status?.trim() ? { show_status: show.status } : {}),
+          ...(selected ? { channel: selected.carrier.name, channel_type: selected.type } : {}),
+          ...(typeof show.rating?.average === 'number' ? { rating: show.rating.average } : {}),
         }
       : linkedId && Number.isSafeInteger(linkedId)
         ? {
@@ -984,7 +996,11 @@ export class TvmazeService {
       const status = error.data?.status;
       if (status === 404 && options.notFoundAsNull) return null;
       if (status === 422) throw this.upstreamRejection(error);
-      if (options.unavailableReason && TRANSIENT_CODES.has(error.code)) {
+      if (
+        options.unavailableReason &&
+        TRANSIENT_CODES.has(error.code) &&
+        error.data?.retryable !== false
+      ) {
         throw serviceUnavailable(
           error.message,
           { reason: options.unavailableReason, retryable: true },

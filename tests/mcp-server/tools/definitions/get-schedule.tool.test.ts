@@ -7,6 +7,7 @@
  * @module tests/mcp-server/tools/definitions/get-schedule.tool.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { encodeCursor } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it, vi } from 'vitest';
@@ -654,6 +655,76 @@ describe('tvmaze_get_schedule', () => {
     });
     const text = (result.content[0] as { text: string }).text;
     expect(text).toContain('reason invalid_date');
+  });
+
+  it('sorts undated schedule entries after dated ones and exposes airtime on both surfaces', async () => {
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/schedule?country=US&date=2026-09-18`,
+      respond: Response.json([
+        {
+          ...rawEpisode({
+            id: 101,
+            name: 'Undated A',
+            airdate: '',
+            airtime: '',
+            airstamp: null,
+          }),
+          show: rawShow(),
+        },
+        {
+          ...rawEpisode({
+            id: 102,
+            name: 'Later Timed',
+            airtime: '21:00',
+            airstamp: '2026-09-18T21:00:00+00:00',
+          }),
+          show: rawShow(),
+        },
+        {
+          ...rawEpisode({
+            id: 103,
+            name: 'Undated B',
+            airdate: '',
+            airtime: '19:00',
+            airstamp: null,
+          }),
+          show: rawShow(),
+        },
+        {
+          ...rawEpisode({
+            id: 104,
+            name: 'Earlier Timed',
+            airtime: '20:00',
+            airstamp: '2026-09-18T20:00:00+00:00',
+          }),
+          show: rawShow(),
+        },
+      ]),
+    });
+
+    const result = await runToolContract(getSchedule, { date: '2026-09-18', country: 'US' });
+    expect(result.isError).toBeFalsy();
+    const entries = (result.structuredContent as { entries: Array<Record<string, unknown>> })
+      .entries;
+    expect(entries.map((e) => e.id)).toEqual([104, 102, 101, 103]);
+    expect(entries[0]).toMatchObject({ airtime: '20:00' });
+    expect(entries[2]).not.toHaveProperty('airstamp');
+    expect(entries[2]).not.toHaveProperty('airtime');
+    expect(entries[3]).toMatchObject({ airtime: '19:00', time_known: false });
+    expect(entries[3]).not.toHaveProperty('airstamp');
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain('**airtime:** 20:00');
+    expect(text).toContain('**airtime:** Not available');
+    expect(text).toContain('**airstamp:** Not available');
+  });
+
+  it('describes input.scope without leaking upstream request counts', () => {
+    const schema = z.toJSONSchema(getSchedule.input) as {
+      properties?: { scope?: { description?: string } };
+    };
+    const desc = schema.properties?.scope?.description ?? '';
+    expect(desc).toContain('merges the linear, local web, and global web feeds');
+    expect(desc).not.toMatch(/upstream request/i);
   });
 
   it('produces invalid_timezone on both surfaces', async () => {

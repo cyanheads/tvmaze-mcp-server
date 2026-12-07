@@ -693,6 +693,7 @@ describe('tvmaze_get_episodes', () => {
             {
               "airdate": "2008-01-20",
               "airstamp": "2008-01-21T03:00:00+00:00",
+              "airtime": "22:00",
               "id": 1,
               "image_url": "https://static.tvmaze.com/uploads/images/original_untouched/0/1.jpg",
               "local_date": "2008-01-21",
@@ -771,7 +772,7 @@ describe('tvmaze_get_episodes', () => {
         > A high school chemistry teacher.
 
         **name:** Pilot | **id:** 1 | **season:** 1 | **number:** 1 | **type:** regular
-        **airdate:** 2008-01-20 | **local_date:** 2008-01-21 | **local_time:** 2008-01-21 03:00 UTC
+        **airdate:** 2008-01-20 | **airtime:** 22:00 | **local_date:** 2008-01-21 | **local_time:** 2008-01-21 03:00 UTC
         **time_known:** true | **airstamp:** 2008-01-21T03:00:00+00:00 | **runtime_minutes:** 58 | **rating:** 8.7
         **url:** [Open link](<https://www.tvmaze.com/episodes/11/breaking-bad-1x01-pilot>) | **image_url:** ![Image](<https://static.tvmaze.com/uploads/images/original_untouched/0/1.jpg>)
         **summary:**
@@ -812,6 +813,7 @@ describe('tvmaze_get_episodes', () => {
             {
               "airdate": "2008-01-20",
               "airstamp": "2008-01-21T03:00:00+00:00",
+              "airtime": "22:00",
               "id": 1,
               "image_url": "https://static.tvmaze.com/uploads/images/original_untouched/0/1.jpg",
               "local_date": "2008-01-21",
@@ -829,6 +831,7 @@ describe('tvmaze_get_episodes', () => {
             {
               "airdate": "2008-01-20",
               "airstamp": "2008-01-21T03:00:00+00:00",
+              "airtime": "22:00",
               "id": 2,
               "image_url": "https://static.tvmaze.com/uploads/images/original_untouched/0/1.jpg",
               "local_date": "2008-01-21",
@@ -905,14 +908,14 @@ describe('tvmaze_get_episodes', () => {
         > A high school chemistry teacher.
 
         **name:** Pilot | **id:** 1 | **season:** 1 | **number:** 1 | **type:** regular
-        **airdate:** 2008-01-20 | **local_date:** 2008-01-21 | **local_time:** 2008-01-21 03:00 UTC
+        **airdate:** 2008-01-20 | **airtime:** 22:00 | **local_date:** 2008-01-21 | **local_time:** 2008-01-21 03:00 UTC
         **time_known:** true | **airstamp:** 2008-01-21T03:00:00+00:00 | **runtime_minutes:** 58 | **rating:** 8.7
         **url:** [Open link](<https://www.tvmaze.com/episodes/11/breaking-bad-1x01-pilot>) | **image_url:** ![Image](<https://static.tvmaze.com/uploads/images/original_untouched/0/1.jpg>)
         **summary:**
         > Walter White begins his transformation.
 
         **name:** Pilot | **id:** 2 | **season:** 1 | **number:** 2 | **type:** regular
-        **airdate:** 2008-01-20 | **local_date:** 2008-01-21 | **local_time:** 2008-01-21 03:00 UTC
+        **airdate:** 2008-01-20 | **airtime:** 22:00 | **local_date:** 2008-01-21 | **local_time:** 2008-01-21 03:00 UTC
         **time_known:** true | **airstamp:** 2008-01-21T03:00:00+00:00 | **runtime_minutes:** 58 | **rating:** 8.7
         **url:** [Open link](<https://www.tvmaze.com/episodes/11/breaking-bad-1x01-pilot>) | **image_url:** ![Image](<https://static.tvmaze.com/uploads/images/original_untouched/0/1.jpg>)
         **summary:**
@@ -930,6 +933,75 @@ describe('tvmaze_get_episodes', () => {
         ]
       `);
     });
+  });
+
+  it('returns undated episodes (null airstamp, empty airdate) without failing output validation', async () => {
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/shows/10643?embed[]=seasons`,
+      respond: Response.json(
+        rawShow({
+          id: 10_643,
+          name: 'Captain Video and His Video Rangers',
+          _embedded: { seasons: [rawSeason({ id: 29_946, number: 1 })] },
+        }),
+      ),
+    });
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/seasons/29946/episodes`,
+      respond: Response.json([
+        rawEpisode({
+          id: 1_854_101,
+          name: 'Code of Honor',
+          season: 1,
+          number: 3,
+          type: 'regular',
+          airdate: '',
+          airtime: '19:00',
+          airstamp: null,
+        }),
+        rawEpisode({
+          id: 1_636_493,
+          name: 'Greatest Moments',
+          season: 1,
+          number: null,
+          type: 'insignificant_special',
+          airdate: '',
+          airtime: '',
+          airstamp: null,
+        }),
+      ]),
+    });
+
+    const result = await runToolContract(getEpisodes, {
+      show_id: 10_643,
+      season: 1,
+      include_specials: true,
+    });
+    expect(result.isError).toBeFalsy();
+    const episodes = (result.structuredContent as { episodes: Array<Record<string, unknown>> })
+      .episodes;
+    expect(episodes).toHaveLength(2);
+    expect(episodes[0]).toMatchObject({
+      id: 1_854_101,
+      time_known: false,
+      airtime: '19:00',
+    });
+    expect(episodes[0]).not.toHaveProperty('airstamp');
+    expect(episodes[0]).not.toHaveProperty('local_date');
+    expect(episodes[0]).not.toHaveProperty('local_time');
+    expect(episodes[1]).toMatchObject({ id: 1_636_493, time_known: false });
+    expect(episodes[1]).not.toHaveProperty('airstamp');
+    expect(episodes[1]).not.toHaveProperty('local_date');
+    expect(episodes[1]).not.toHaveProperty('local_time');
+    expect(episodes[1]).not.toHaveProperty('airtime');
+
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain('**airtime:** 19:00');
+    expect(text).toContain('**airtime:** Not available');
+    expect(text).toContain('**local_date:** Not available');
+    expect(text).toContain('**local_time:** Not available (time not announced)');
+    expect(text).toContain('**airstamp:** Not available');
+    expect(text).not.toContain('1970-01-01');
   });
 
   it('produces invalid_timezone on both surfaces', async () => {

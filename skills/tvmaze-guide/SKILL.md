@@ -4,7 +4,7 @@ description: Use the tvmaze_* tools to resolve same-name series, check schedule 
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
@@ -23,6 +23,7 @@ Use TVmaze for television metadata, scheduled broadcasts and releases, and recor
 - Resolve same-name shows against a known premiere year or carrier before asking for the next episode or credits. A fuzzy rank or a single best title match is a lead. If title search hits its ten-result ceiling, narrow the title or look up a known external ID. A resolved show with no scheduled next episode supports “TVmaze lists no upcoming episode.” Its previous episode can show where the series left off.
 - Before reporting a missing release, confirm the requested date and that `applied_feeds` includes every feed relevant to the question. Read partial-feed notices and retry any missing feed needed for the answer. When scanning for a title across schedule rows, continue through the relevant pages before reporting a miss. Limit the conclusion to the feeds TVmaze returned.
 - Before reporting a missing credit, check the credit category and scope. The show cast list has no recurring-versus-guest flag. Community records can be sparse, so report what TVmaze credits.
+- `local_time` converts TVmaze's premiere-feed instant (`airstamp`) into the requested timezone. When a carrier runs delayed regional feeds (such as US broadcast networks on Pacific time), `airtime` carries the carrier's local 24-hour clock label and `tvmaze_get_next_episode` adds a mismatch notice when the requested timezone differs from the carrier's. Undated episodes report `time_known: false` with `airstamp`, `local_date`, and `local_time` omitted; do not invent a date or time.
 
 ## Workflows
 
@@ -36,4 +37,4 @@ For a resolved show, a date lookup in `tvmaze_get_episodes` checks the source's 
 
 ### Verify an episode credit
 
-Resolve the show and episode first, then call `tvmaze_get_cast` for that episode's guest credits. Include guest crew when the question asks about an episode role such as writer or director. When starting with a person, resolve their identity with `tvmaze_get_person`, choose guest credits, and follow any returned episode ID back to the episode's credits. Show-level credits answer a separate question about the series.
+Resolve the show and episode first, then call `tvmaze_get_cast` for that episode's guest credits. Include guest crew when the question asks about an episode role such as writer or director. When starting with a person, resolve their identity with `tvmaze_get_person`, choose the relevant `credit_kind` (passing `show_id` to filter credits to one show before paging), and follow any returned episode ID back to the episode's credits. Show-level credits answer a separate question about the series.

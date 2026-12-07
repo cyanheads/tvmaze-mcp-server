@@ -50,6 +50,7 @@ function emptyListLine(total: number): string {
 }
 
 export const getCast = tool('tvmaze_get_cast', {
+  title: 'TVmaze Get Cast',
   description:
     'List the credited cast of a show with the characters they play, optionally with crew; or list the guest cast of one episode, optionally with its guest crew such as the director and writers. Results are paged: cast rows come first, then crew rows, and each page splits them back into cast and crew. The source records no recurring-versus-guest distinction on a show’s cast list, so a name’s absence from it does not mean the performer never appeared — check an episode’s guest cast for that.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },

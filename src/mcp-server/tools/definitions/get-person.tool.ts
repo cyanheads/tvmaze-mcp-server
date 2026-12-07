@@ -33,6 +33,24 @@ const Credit = z.object({
     .string()
     .optional()
     .describe('Production status of the show on cast and crew credits.'),
+  channel: z
+    .string()
+    .optional()
+    .describe(
+      'Broadcast network or streaming service carrying the show; present on cast and crew credits only.',
+    ),
+  channel_type: z
+    .enum(['network', 'web_channel'])
+    .optional()
+    .describe(
+      'Whether channel is a broadcast/cable network or a streaming service; present on cast and crew credits only.',
+    ),
+  rating: z
+    .number()
+    .optional()
+    .describe(
+      'Show community rating from 0 to 10; present on cast and crew credits only when rated.',
+    ),
   episode_id: z
     .number()
     .optional()
@@ -69,9 +87,9 @@ function personLines(person: z.infer<typeof Person>): string[] {
 }
 
 export const getPerson = tool('tvmaze_get_person', {
-  title: 'Get person',
+  title: 'TVmaze Get Person',
   description:
-    'Search people by name to return candidates, then select a person_id to list their cast, guest, or crew credits. Name searches never select a person automatically. Credits preserve source order and page at 50 rows by default, up to 250 per call; show_id chains to tvmaze_get_show or tvmaze_get_episodes, and guest episode_id chains to tvmaze_get_cast with scope "episode".',
+    'Search people by name to return candidates, then select a person_id to list their cast, guest, or crew credits. Name searches never select a person automatically. Pass show_id with person_id to filter credits to one show before paging. Credits preserve source order and page at 50 rows by default, up to 250 per call; returned show_id chains to tvmaze_get_show or tvmaze_get_episodes, and guest episode_id chains to tvmaze_get_cast with scope "episode".',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   errors: [
     {
@@ -107,6 +125,14 @@ export const getPerson = tool('tvmaze_get_person', {
         .enum(['cast', 'guest', 'crew'])
         .optional()
         .describe('Credit category for person_id only. Defaults to cast.'),
+      show_id: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          'TVmaze show id for person_id only. Filters cast, guest, or crew credits to this show before paging.',
+        ),
       limit: z
         .number()
         .int()
@@ -127,11 +153,12 @@ export const getPerson = tool('tvmaze_get_person', {
       (input) =>
         !input.query ||
         (input.credit_kind === undefined &&
+          input.show_id === undefined &&
           input.limit === undefined &&
           input.cursor === undefined),
       {
         message:
-          'credit_kind, limit, and cursor require person_id; omit them when searching query.',
+          'credit_kind, show_id, limit, and cursor require person_id; omit them when searching query.',
       },
     ),
   output: z.object({
@@ -203,15 +230,28 @@ export const getPerson = tool('tvmaze_get_person', {
     if (!person) throw ctx.fail('person_not_found', `No TVmaze person has id ${input.person_id}.`);
     const creditKind = input.credit_kind ?? 'cast';
     const credits = await service.getPersonCredits(personId, creditKind, ctx);
-    const page = pageOf(credits, input.cursor, input.limit ?? DEFAULT_PAGE_SIZE, ctx);
-    enrichPage(
-      ctx,
-      page,
-      'credits',
-      credits.length
-        ? []
-        : [`No ${creditKind} credits are recorded for this person. Try another credit_kind.`],
-    );
+    const filtered =
+      input.show_id === undefined
+        ? credits
+        : credits.filter((credit) => credit.show_id === input.show_id);
+    const page = pageOf(filtered, input.cursor, input.limit ?? DEFAULT_PAGE_SIZE, ctx);
+    const fragments: string[] = [];
+    if (filtered.length === 0) {
+      if (input.show_id === undefined) {
+        fragments.push(
+          `No ${creditKind} credits are recorded for this person. Try another credit_kind.`,
+        );
+      } else if (credits.length > 0) {
+        fragments.push(
+          `No ${creditKind} credits match show_id ${input.show_id}. Omit show_id to browse all ${creditKind} credits, or try another credit_kind.`,
+        );
+      } else {
+        fragments.push(
+          `No ${creditKind} credits match show_id ${input.show_id}; this person has no ${creditKind} credits recorded. Try another credit_kind.`,
+        );
+      }
+    }
+    enrichPage(ctx, page, 'credits', fragments);
     return {
       kind: 'person' as const,
       person,
@@ -245,6 +285,9 @@ export const getPerson = tool('tvmaze_get_person', {
           field('show_premiered', credit.show_premiered),
           field('show_ended', credit.show_ended),
           field('show_status', credit.show_status),
+          field('channel', credit.channel),
+          field('channel_type', credit.channel_type),
+          field('rating', credit.rating),
           field('episode_id', credit.episode_id),
           field('episode_name', credit.episode_name),
           field('episode_url', credit.episode_url),

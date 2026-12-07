@@ -13,6 +13,7 @@ import {
   episodeLines,
   field,
   inline,
+  noticeText,
   ShowSummary,
   showSummaryLines,
 } from './shared-schemas.js';
@@ -26,6 +27,7 @@ const TIMEZONE_INPUT = z
   );
 
 export const getNextEpisode = tool('tvmaze_get_next_episode', {
+  title: 'TVmaze Get Next Episode',
   description:
     'Report when a show’s next episode airs, converted to a viewer timezone. Accepts a TVmaze id or a show title — a title is resolved with a stricter single-match search than tvmaze_search_shows uses. A show with no scheduled next episode is reported as a miss carrying its most recent episode, which is the normal state for a series between seasons.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
@@ -97,6 +99,17 @@ export const getNextEpisode = tool('tvmaze_get_next_episode', {
     timezone: z.string().describe('IANA timezone the air times were rendered in.'),
   }),
 
+  enrichment: {
+    notice: z
+      .string()
+      .optional()
+      .describe(
+        'Disclosure when the requested timezone differs from the carrier’s premiere-feed timezone on a timed next episode. Absent otherwise.',
+      ),
+  },
+
+  enrichmentTrailer: { notice: { render: noticeText } },
+
   async handler(input, ctx) {
     const service = getTvmazeService();
     const timezone = service.resolveTimezone(input.timezone);
@@ -124,14 +137,36 @@ export const getNextEpisode = tool('tvmaze_get_next_episode', {
     const previous = detail.previous_episode ? { previous_episode: detail.previous_episode } : {};
 
     if (!detail.next_episode) {
+      const lead = detail.show.status
+        ? `${detail.show.name} has status ${detail.show.status} and has no episode on the schedule.`
+        : `${detail.show.name} has no production status recorded and has no episode on the schedule.`;
+      const followUp =
+        detail.show.status === 'Ended'
+          ? detail.previous_episode
+            ? ' previous_episode carries the most recent air date.'
+            : ''
+          : detail.previous_episode
+            ? ' previous_episode carries the most recent air date; call tvmaze_get_show later to check whether a new episode has been announced.'
+            : ' Call tvmaze_get_show later to check whether a new episode has been announced.';
       return {
         found: false,
         miss_reason: 'no_scheduled_episode' as const,
-        guidance: `${detail.show.name} is ${detail.show.status ?? 'listed with no production status'} and has no episode on the schedule. previous_episode carries the most recent air date; call tvmaze_get_show later to check whether a new episode has been announced.`,
+        guidance: `${lead}${followUp}`,
         show: detail.show,
         ...previous,
         timezone,
       };
+    }
+
+    if (
+      detail.next_episode.time_known &&
+      detail.show.schedule_timezone &&
+      timezone !== detail.show.schedule_timezone
+    ) {
+      const airtimeLabel = detail.next_episode.airtime ? ` (${detail.next_episode.airtime})` : '';
+      ctx.enrich.notice(
+        `local_time converts TVmaze's premiere-feed instant from ${detail.show.schedule_timezone} into ${timezone}. If the carrier uses regional delayed feeds, local broadcast time may match airtime${airtimeLabel} in the viewer's timezone.`,
+      );
     }
 
     ctx.log.info('Next episode resolved', {

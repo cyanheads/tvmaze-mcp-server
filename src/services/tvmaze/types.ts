@@ -138,7 +138,7 @@ export interface RawEpisode {
   } | null;
   _links?: { show?: { href?: string; name?: string } };
   airdate?: string | null;
-  airstamp: string;
+  airstamp?: string | null;
   airtime?: string | null;
   id: number;
   image?: RawImage | null;
@@ -214,10 +214,11 @@ export interface ShowProfile extends ShowSummary {
 /** An episode with its air time resolved into the requested timezone. */
 export interface Episode {
   airdate?: string;
-  airstamp: string;
+  airstamp?: string;
+  airtime?: string;
   id: number;
   image_url?: string;
-  local_date: string;
+  local_date?: string;
   local_time?: string;
   name: string;
   number?: number;
@@ -313,6 +314,8 @@ export interface RawPersonCredit {
 export interface PersonCredit {
   airdate?: string;
   as_self?: boolean;
+  channel?: string;
+  channel_type?: 'network' | 'web_channel';
   character_id?: number;
   character_name?: string;
   character_url?: string;
@@ -321,6 +324,7 @@ export interface PersonCredit {
   episode_name?: string;
   episode_number?: number;
   episode_url?: string;
+  rating?: number;
   season?: number;
   show_ended?: string;
   show_id?: number;

@@ -21,6 +21,7 @@ import {
 const SEARCH_RESULT_CAP = 10;
 
 export const searchShows = tool('tvmaze_search_shows', {
+  title: 'TVmaze Search Shows',
   description:
     'Search television shows by title and return up to 10 matches, each with its network or streaming service, production status, genres, rating, and ids in other catalogs. Matching is fuzzy, so small typos still resolve. The result set is hard-capped at 10 by the source and cannot be paged — narrow the title to reach an eleventh match. To go the other way, from an IMDb or TheTVDB id to a show, use tvmaze_lookup_show.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },

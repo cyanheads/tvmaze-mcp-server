@@ -32,6 +32,7 @@ function describeSeasons(seasons: SeasonShape[]): string {
 }
 
 export const getEpisodes = tool('tvmaze_get_episodes', {
+  title: 'TVmaze Get Episodes',
   description:
     'List a show’s episodes with air times, runtimes, and synopses. Pass a season number to list one season, which is the cheaper path and the usual one; pass air_date to list the episodes dated to one day, the direct path to a single night of a daily show; omit both to walk the whole run, which is paged because a long-running series returns hundreds of episodes. Specials are excluded unless include_specials is set, and the number left out is reported.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
