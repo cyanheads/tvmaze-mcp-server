@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-07
+
+TVmaze air-time labels and timezone disclosures, person credit filtering and carrier/rating context, undated episode handling, and opt-in usage reports.
+
 ## [0.4.0](changelog/0.4.x/0.4.0.md) — 2026-11-10
 
 TVmaze schedule and credit context includes both carriers, source airdates, and a discoverable agent guide.
