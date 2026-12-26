@@ -9,6 +9,7 @@
 /changelog/
 /logs/
 /.cache/
+/.tsbuildinfo*
 /coverage/
 /.vitest/
 /node_modules/.vitest-cache/
