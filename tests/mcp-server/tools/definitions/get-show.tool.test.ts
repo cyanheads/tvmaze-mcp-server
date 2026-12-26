@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 
 import { getEpisodes } from '@/mcp-server/tools/definitions/get-episodes.tool.js';
 import { getNextEpisode } from '@/mcp-server/tools/definitions/get-next-episode.tool.js';
+import { getPerson } from '@/mcp-server/tools/definitions/get-person.tool.js';
 import { getSchedule } from '@/mcp-server/tools/definitions/get-schedule.tool.js';
 import { getShow } from '@/mcp-server/tools/definitions/get-show.tool.js';
 import { field, inline, summaryLines } from '@/mcp-server/tools/definitions/shared-schemas.js';
@@ -157,6 +158,36 @@ describe('tvmaze_get_show', () => {
     expect(text).toContain('Last One');
   });
 
+  it('describes the reported season end date without implying completion', () => {
+    const descriptions = fieldDescriptions(getShow, 'end_date');
+    expect(descriptions).toEqual([expect.stringContaining('TVmaze')]);
+    expect(descriptions[0]).toContain('may change');
+    expect(descriptions[0]).toContain('special');
+    expect(descriptions[0]).toContain('does not establish that the season is complete');
+  });
+
+  it('preserves the reported season end date alongside the episode order', async () => {
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/shows/46573?${EMBED_QS}`,
+      respond: Response.json(
+        rawShow({
+          id: 46573,
+          name: 'Ghosts',
+          status: 'Running',
+          ended: null,
+          _embedded: {
+            seasons: [rawSeason({ number: 6, episodeOrder: 22, endDate: '2027-03-04' })],
+          },
+        }),
+      ),
+    });
+    const result = await runToolContract(getShow, { show_id: 46573 });
+    expect(result.structuredContent).toMatchObject({
+      seasons: [{ number: 6, episode_order: 22, end_date: '2027-03-04' }],
+    });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('2027-03-04') });
+  });
+
   it('renders each season as one table row with both carriers', async () => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/shows/169?${EMBED_QS}`,
@@ -298,12 +329,29 @@ describe('tvmaze_get_show', () => {
     expect(sc.previous_episode).toMatchObject({ id: 19, airtime: '22:00' });
     const text = (result.content[0] as { text: string }).text;
     expect(text).toContain('**airtime:** 19:00');
+    expect(text).toContain('**local_time:** Not available (no usable timestamp)');
+    expect(text).not.toContain('time not announced');
     expect(text).toContain('**airtime:** 22:00');
     expect(text).toContain('**airstamp:** Not available');
   });
 
+  it('keeps the programming date independent of clock time, including on guest credits', () => {
+    for (const tool of [getShow, getEpisodes, getNextEpisode, getSchedule, getPerson]) {
+      const dates = fieldDescriptions(tool, 'airdate');
+      expect(dates.length).toBeGreaterThan(0);
+      for (const date of dates) expect(date).toContain('Never combine with a clock time');
+    }
+  });
+
   it('describes airtime and premiere-feed local_time on every tool that returns an episode', () => {
     for (const tool of [getShow, getEpisodes, getNextEpisode, getSchedule]) {
+      const timestamps = fieldDescriptions(tool, 'airstamp');
+      expect(timestamps.length).toBeGreaterThan(0);
+      for (const description of timestamps) {
+        expect(description).toContain('time_known is true');
+        expect(description).toContain('only source');
+        expect(description).toContain('placeholder');
+      }
       const airtimeDescs = fieldDescriptions(tool, 'airtime');
       expect(airtimeDescs.length).toBeGreaterThan(0);
       for (const desc of airtimeDescs) {

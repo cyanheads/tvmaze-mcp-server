@@ -446,12 +446,15 @@ export function normalizeGuestCrewCredit(raw: RawGuestCrewCredit): CastCredit {
 
 /** Keep person identity and the source's optional disambiguators. */
 function normalizePerson(raw: RawPerson): Person {
+  const birthday = raw.birthday?.trim();
+  const deathday = raw.deathday?.trim();
   return {
     id: raw.id,
     name: raw.name,
     url: raw.url,
     ...(raw.country?.name ? { country: raw.country.name } : {}),
-    ...(raw.birthday ? { birthday: raw.birthday } : {}),
+    ...(birthday ? { birthday } : {}),
+    ...(deathday ? { deathday } : {}),
     ...(raw.image?.original ? { image_url: raw.image.original } : {}),
   };
 }

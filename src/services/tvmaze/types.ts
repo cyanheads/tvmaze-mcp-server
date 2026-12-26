@@ -47,6 +47,7 @@ export interface RawExternals {
 export interface RawPerson {
   birthday?: string | null;
   country?: RawCountry | null;
+  deathday?: string | null;
   id: number;
   image?: RawImage | null;
   name: string;
@@ -282,9 +283,7 @@ export interface ScheduleEntry extends Episode {
 
 /** Which upstream schedule feed a single request reads. */
 export type ScheduleFeed =
-  | { kind: 'linear'; country: string }
-  | { kind: 'web'; country: string }
-  | { kind: 'web-global' };
+  { kind: 'linear'; country: string } | { kind: 'web'; country: string } | { kind: 'web-global' };
 
 /** The external catalogs `/lookup/shows` accepts. */
 export type LookupSource = 'imdb' | 'thetvdb' | 'tvrage';
@@ -293,6 +292,7 @@ export type LookupSource = 'imdb' | 'thetvdb' | 'tvrage';
 export interface Person {
   birthday?: string;
   country?: string;
+  deathday?: string;
   id: number;
   image_url?: string;
   name: string;

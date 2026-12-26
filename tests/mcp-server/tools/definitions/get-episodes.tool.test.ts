@@ -2,8 +2,7 @@
  * @fileoverview Tests for tvmaze_get_episodes — the season, whole-run, and
  * air-date arms, the local specials filter and its omitted count on each,
  * pagination boundaries (limit, cursor, cursor past the end), zero-hit
- * notices, and the show_not_found / season_not_found / invalid_date /
- * invalid_timezone error contract.
+ * notices, airing order, regular episode counts and the error contract.
  * @module tests/mcp-server/tools/definitions/get-episodes.tool.test
  */
 
@@ -35,7 +34,7 @@ describe('tvmaze_get_episodes', () => {
   it('lists one season, excluding specials by default and noting how many were dropped', async () => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=seasons`,
-      respond: Response.json(rawShow({ _embedded: { seasons: [rawSeason()] } })),
+      respond: Response.json(rawShow({ _embedded: { seasons: [rawSeason({ episodeOrder: 2 })] } })),
     });
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/seasons/1/episodes`,
@@ -70,7 +69,7 @@ describe('tvmaze_get_episodes', () => {
   it('includes specials on the season route when include_specials is set', async () => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=seasons`,
-      respond: Response.json(rawShow({ _embedded: { seasons: [rawSeason()] } })),
+      respond: Response.json(rawShow({ _embedded: { seasons: [rawSeason({ episodeOrder: 1 })] } })),
     });
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/seasons/1/episodes`,
@@ -119,7 +118,12 @@ describe('tvmaze_get_episodes', () => {
             rawEpisodeSpecial({ id: 100 }),
             rawEpisode({ id: 2, number: 2 }),
             rawEpisodeSpecial({ id: 101, type: 'insignificant_special' }),
-            rawEpisode({ id: 3, number: 3 }),
+            rawEpisode({
+              id: 3,
+              number: 3,
+              airdate: '2015-12-26',
+              airstamp: '2015-12-27T03:00:00Z',
+            }),
           ]),
       });
     }
@@ -228,6 +232,194 @@ describe('tvmaze_get_episodes', () => {
       episodes: [],
       notice: expect.stringContaining('Season 3 of Breaking Bad has no episodes recorded'),
     });
+  });
+
+  describe('episode lists for known shows', () => {
+    const seasonUrl = `${TVMAZE_TEST_BASE_URL}/seasons/1/episodes`;
+    function profile(episodeOrder: number | null) {
+      getHttp().route({
+        match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=seasons`,
+        respond: Response.json(rawShow({ _embedded: { seasons: [rawSeason({ episodeOrder })] } })),
+      });
+    }
+
+    it.each([1, undefined])(
+      'reports an unavailable listing for season %s on 404',
+      async (season) => {
+        profile(7);
+        getHttp().route({
+          match: season ? seasonUrl : WHOLE_RUN_URL,
+          respond: new Response(tvmazeErrorBody('Not Found', '', 404), { status: 404 }),
+        });
+        const result = await runToolContract(getEpisodes, { show_id: 169, season });
+        expect(result.isError).toBe(true);
+        const hint =
+          'Call tvmaze_get_show to check the season list, then retry tvmaze_get_episodes later.';
+        expect(errorEnvelope(result.structuredContent).error).toMatchObject({
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: { reason: 'episode_list_unavailable', recovery: { hint }, retryable: true },
+        });
+        const text = (result.content[0] as { text: string }).text;
+        expect(text).toContain('reason episode_list_unavailable');
+        expect(text).toContain(hint);
+        expect(text).not.toContain('no episodes recorded');
+        expect(getHttp().calls).toHaveLength(2);
+      },
+    );
+
+    it.each([1, undefined])('merges by programming day before paging season %s', async (season) => {
+      profile(3);
+      const special = (id: number, airdate: string | null) =>
+        rawEpisodeSpecial({ id, airdate, type: 'insignificant_special', airstamp: null });
+      getHttp().route({
+        match: season ? seasonUrl : WHOLE_RUN_URL,
+        respond: () =>
+          Response.json([
+            rawEpisode({ id: 13929, airdate: '2011-08-27', airstamp: '2011-08-27T18:35:00Z' }),
+            rawEpisodeSpecial({ id: 21, airdate: '2011-08-27', airstamp: '2011-08-27T19:35:00Z' }),
+            rawEpisode({ id: 1854101, airdate: '', airstamp: null }),
+            rawEpisode({ id: 13930, airdate: '2011-09-03', airstamp: '2011-09-03T18:35:00Z' }),
+            special(1636493, ''),
+            special(13982, '2011-08-27'),
+            special(13981, '2011-08-20'),
+            special(30, '2011-08-27'),
+            special(31, null),
+            special(32, '2011-12-25'),
+          ]),
+      });
+      const input = { show_id: 169, season, include_specials: true };
+      const first = await runToolContract(getEpisodes, {
+        ...input,
+        limit: 4,
+        timezone: 'Asia/Tokyo',
+      });
+      const second = await runToolContract(getEpisodes, {
+        ...input,
+        limit: 6,
+        timezone: 'America/Los_Angeles',
+        cursor: (first.structuredContent as { next_cursor: string }).next_cursor,
+      });
+      for (const [page, ids] of [
+        [first, [13981, 13929, 21, 1854101]],
+        [second, [13982, 30, 13930, 32, 1636493, 31]],
+      ] as const) {
+        expect(page.structuredContent).toMatchObject({
+          episodes: ids.map((id) => ({ id })),
+          totalCount: 10,
+          has_more: page === first,
+        });
+        const text = (page.content[0] as { text: string }).text;
+        const rows = text.split('\n').filter((line) => line.startsWith('**name:**'));
+        expect(rows).toHaveLength(ids.length);
+        for (const [i, id] of ids.entries()) expect(rows[i]).toContain(`**id:** ${id} |`);
+      }
+      expect(second.structuredContent).not.toHaveProperty('notice');
+    });
+
+    it.each([null, 1, 2])('skips the comparison with order %s for two regulars', async (order) => {
+      profile(order);
+      getHttp().route({
+        match: seasonUrl,
+        respond: Response.json([rawEpisode(), rawEpisode({ id: 2, airdate: '', airstamp: null })]),
+      });
+      const result = await runToolContract(getEpisodes, { show_id: 169, season: 1, limit: 1 });
+      expect(result.structuredContent).toMatchObject({ totalCount: 2, has_more: true });
+      expect((result.structuredContent as { notice: string }).notice).not.toContain('ordered');
+    });
+
+    it.each([
+      {
+        order: 1,
+        rows: [],
+        expected: 'Season 1 has 1 episode ordered. TVmaze lists 0 regular episodes.',
+      },
+      {
+        order: 2,
+        rows: [rawEpisode()],
+        expected: 'Season 1 has 2 episodes ordered. TVmaze lists 1 regular episode.',
+      },
+    ])('reports a shortfall for a small order of $order', async ({ order, rows, expected }) => {
+      profile(order);
+      getHttp().route({ match: seasonUrl, respond: Response.json(rows) });
+      const result = await runToolContract(getEpisodes, { show_id: 169, season: 1 });
+      expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining(expected) });
+      expect(result.content.at(-1)).toMatchObject({ text: expect.stringContaining(expected) });
+    });
+
+    it.each([false, true])(
+      'counts all regulars before paging with include_specials %s',
+      async (include_specials) => {
+        profile(22);
+        getHttp().route({
+          match: seasonUrl,
+          respond: () =>
+            Response.json([
+              ...Array.from({ length: 12 }, (_, i) => rawEpisode({ id: i + 1 })),
+              rawEpisode({ id: 13, airdate: '', airstamp: null }),
+              rawEpisodeSpecial({ id: 14 }),
+              rawEpisodeSpecial({ id: 15, type: 'insignificant_special' }),
+            ]),
+        });
+        const input = { show_id: 169, season: 1, include_specials };
+        const first = await runToolContract(getEpisodes, { ...input, limit: 2 });
+        const last = await runToolContract(getEpisodes, {
+          ...input,
+          limit: 500,
+          cursor: (first.structuredContent as { next_cursor: string }).next_cursor,
+        });
+        const past = await runToolContract(getEpisodes, {
+          ...input,
+          cursor: encodeCursor({ offset: 16, limit: 2 }),
+        });
+        expect(last.structuredContent).toMatchObject({
+          cap: 250,
+          shown: include_specials ? 13 : 11,
+        });
+        expect(past.structuredContent).toMatchObject({ episodes: [], has_more: false });
+        for (const page of [first, last, past]) {
+          const notice = (page.structuredContent as { notice: string }).notice;
+          expect(notice).toContain(
+            'Season 1 has 22 episodes ordered. TVmaze lists 13 regular episodes.',
+          );
+          expect(notice.includes('2 special(s) in this season were omitted')).toBe(
+            !include_specials,
+          );
+          expect(notice.includes('next_cursor')).toBe(page === first);
+          expect(notice.includes('exceeds the cap 250')).toBe(page === last);
+          expect(notice).not.toContain('no episodes recorded');
+          expect(page.content.at(-1)).toMatchObject({ text: expect.stringContaining(notice) });
+        }
+      },
+    );
+
+    it.each([
+      { specials: false, include_specials: false },
+      { specials: true, include_specials: false },
+      { specials: true, include_specials: true },
+    ])(
+      'distinguishes empty from specials-only listings ($specials, $include_specials)',
+      async ({ specials, include_specials }) => {
+        profile(7);
+        getHttp().route({
+          match: seasonUrl,
+          respond: Response.json(specials ? [rawEpisodeSpecial()] : []),
+        });
+        const result = await runToolContract(getEpisodes, {
+          show_id: 169,
+          season: 1,
+          include_specials,
+        });
+        const notice = (result.structuredContent as { notice: string }).notice;
+        expect(notice.includes('no episodes recorded')).toBe(!specials);
+        expect(notice.includes('1 special(s) in this season were omitted')).toBe(
+          specials && !include_specials,
+        );
+        expect(notice).toContain(
+          'Season 1 has 7 episodes ordered. TVmaze lists 0 regular episodes.',
+        );
+        expect(result.content.at(-1)).toMatchObject({ text: expect.stringContaining(notice) });
+      },
+    );
   });
 
   it('paginates with limit and follows next_cursor to the next page', async () => {
@@ -530,6 +722,24 @@ describe('tvmaze_get_episodes', () => {
       expect(getHttp().calls.map((call) => call.request.url)).toContain(byDateUrl('2025-03-12'));
     });
 
+    it('keeps source order on a single day even when an insignificant special comes first', async () => {
+      routeProfile();
+      getHttp().route({
+        match: byDateUrl('2025-03-12'),
+        respond: Response.json([
+          lateShowEpisode({ id: 4, type: 'insignificant_special', number: null }),
+          lateShowEpisode({ id: 5 }),
+        ]),
+      });
+      const result = await runToolContract(getEpisodes, {
+        show_id: 2756,
+        air_date: '2025-03-12',
+        include_specials: true,
+      });
+      expect(result.structuredContent).toMatchObject({ episodes: [{ id: 4 }, { id: 5 }] });
+      expect(result.structuredContent).not.toHaveProperty('notice');
+    });
+
     it('returns every episode released that day, paged like the other arms', async () => {
       routeProfile();
       getHttp().route({
@@ -679,7 +889,9 @@ describe('tvmaze_get_episodes', () => {
     it('renders a season listing on both surfaces exactly as pinned', async () => {
       getHttp().route({
         match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=seasons`,
-        respond: Response.json(rawShow({ _embedded: { seasons: [rawSeason()] } })),
+        respond: Response.json(
+          rawShow({ _embedded: { seasons: [rawSeason({ episodeOrder: 1 })] } }),
+        ),
       });
       getHttp().route({
         match: `${TVMAZE_TEST_BASE_URL}/seasons/1/episodes`,

@@ -195,6 +195,92 @@ describe('tvmaze_get_person', () => {
     expect(getHttp().calls).toHaveLength(1);
   });
 
+  it('keeps namesakes in source order with independent dates and scores', async () => {
+    const john = {
+      id: 89_143,
+      name: 'John Smith',
+      url: 'https://www.tvmaze.com/people/89143/john-smith',
+      birthday: '1931-03-06',
+      deathday: '1995-01-25',
+    };
+    getHttp().route({
+      match: `${BASE}/search/people?q=John%20Smith`,
+      respond: Response.json([
+        {
+          score: 1,
+          person: {
+            ...john,
+            id: 357_577,
+            url: 'https://www.tvmaze.com/people/357577/john-smith',
+            birthday: null,
+            deathday: null,
+          },
+        },
+        { score: 0.9, person: john },
+      ]),
+    });
+    const search = await runToolContract(getPerson, { query: 'John Smith' });
+    expect(search.structuredContent).toMatchObject({
+      candidates: [
+        { id: 357_577, match_score: 1 },
+        { id: 89_143, match_score: 0.9, birthday: '1931-03-06' },
+      ],
+    });
+    expect(search.structuredContent).not.toHaveProperty('candidates.0.birthday');
+    expect(search.structuredContent).not.toHaveProperty('candidates.0.deathday');
+    expect(search.structuredContent).toHaveProperty('candidates.1.deathday', '1995-01-25');
+    expect(textOf(search)).toContain('**birthday:** Not available\n**deathday:** Not available');
+    expect(textOf(search)).toContain('**birthday:** 1931-03-06\n**deathday:** 1995-01-25');
+    expect(getHttp().calls).toHaveLength(1);
+
+    getHttp().route({ match: `${BASE}/people/89143`, respond: Response.json(john) });
+    getHttp().route({
+      match: `${BASE}/people/89143/castcredits?embed[]=show&embed[]=character`,
+      respond: Response.json([]),
+    });
+    const selected = await runToolContract(getPerson, { person_id: 89_143 });
+    expect(selected.structuredContent).toMatchObject({
+      person: { id: 89_143, birthday: '1931-03-06', deathday: '1995-01-25' },
+      credits: [],
+    });
+    expect(textOf(selected)).toContain('**birthday:** 1931-03-06\n**deathday:** 1995-01-25');
+    expect(getHttp().calls).toHaveLength(3);
+  });
+
+  it('keeps a death date without a birthday and omits blank dates', async () => {
+    getHttp().route({
+      match: `${BASE}/search/people?q=Andrew`,
+      respond: Response.json([
+        {
+          score: 1,
+          person: {
+            id: 403,
+            name: 'Andrew Dunbar',
+            url: 'https://www.tvmaze.com/people/403/andrew-dunbar',
+            deathday: '2019-12-24',
+          },
+        },
+        {
+          score: 0.8,
+          person: {
+            id: 2,
+            name: 'Andrew',
+            url: 'https://www.tvmaze.com/people/2',
+            birthday: ' ',
+            deathday: ' ',
+          },
+        },
+      ]),
+    });
+    const result = await runToolContract(getPerson, { query: 'Andrew' });
+    expect(result.structuredContent).toHaveProperty('candidates.0.deathday', '2019-12-24');
+    expect(result.structuredContent).not.toHaveProperty('candidates.0.birthday');
+    expect(result.structuredContent).not.toHaveProperty('candidates.1.birthday');
+    expect(result.structuredContent).not.toHaveProperty('candidates.1.deathday');
+    expect(textOf(result)).toContain('**birthday:** Not available\n**deathday:** 2019-12-24');
+    expect(textOf(result)).toContain('**birthday:** Not available\n**deathday:** Not available');
+  });
+
   it.each(['cast', 'guest', 'crew'] as const)(
     'projects %s embeds without hydration, including sparse rows',
     async (kind) => {
@@ -361,6 +447,8 @@ describe('tvmaze_get_person', () => {
       cap: 250,
     });
     expect(textOf(result)).toContain('No cast credits');
+    expect(result.structuredContent).not.toHaveProperty('person.deathday');
+    expect(textOf(result)).toContain('**deathday:** Not available');
   });
 
   it('returns person_not_found and recovery on both surfaces without fetching credits', async () => {

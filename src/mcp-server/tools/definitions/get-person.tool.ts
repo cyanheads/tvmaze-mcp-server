@@ -14,6 +14,7 @@ const Person = z.object({
   url: z.string().describe('Canonical TVmaze person page; retain for attribution.'),
   country: z.string().optional().describe('Country name when recorded.'),
   birthday: z.string().optional().describe('Date of birth, YYYY-MM-DD, when recorded.'),
+  deathday: z.string().optional().describe('Date of death, YYYY-MM-DD, when recorded.'),
   image_url: z.string().optional().describe('Original headshot URL when recorded.'),
 });
 
@@ -82,6 +83,7 @@ function personLines(person: z.infer<typeof Person>): string[] {
     field('url', person.url),
     field('country', person.country),
     field('birthday', person.birthday),
+    field('deathday', person.deathday),
     field('image_url', person.image_url),
   ];
 }

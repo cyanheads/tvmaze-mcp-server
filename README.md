@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.4.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/tvmaze-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/tvmaze-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/tvmaze-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.4.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/tvmaze-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/tvmaze-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/tvmaze-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -58,6 +58,7 @@ TV data from TVmaze: shows, episode guides, cast, and air times. Find a show by 
 
 - `show_id` from `tvmaze_search_shows`, `tvmaze_lookup_show`, or a schedule row; optional IANA `timezone` for episode times
 - Returns the full profile (`schedule_days` / `schedule_time`, optional `schedule_timezone`, `official_site`, `externals`) with every season plus `next_episode` / `previous_episode`. A `Running` show with nothing announced comes back with a notice pointing at `previous_episode`
+- A season’s `end_date` can change as TVmaze adds episodes and may reflect a special. It does not confirm a finale
 - Shows and seasons expose the recorded `network` and `web_channel` with their own country and timezone when available. The full profile prefers the network for its primary channel and usual premiere slot. `schedule_days` are programming weekdays, so a late-night slot may fall on the next calendar day
 - An unknown `show_id` fails as `show_not_found`
 
@@ -74,7 +75,7 @@ TV data from TVmaze: shows, episode guides, cast, and air times. Find a show by 
 ### `tvmaze_get_next_episode` <sub>tool</sub>
 
 - `by: "id"` takes a TVmaze id; `by: "title"` resolves a non-blank title through a stricter single-match search than `tvmaze_search_shows`
-- `local_time` converts TVmaze's premiere-feed instant (`airstamp`) into the requested IANA `timezone`, while optional `airtime` carries the carrier's 24-hour clock label for delayed regional feeds; when the requested timezone differs from the carrier's on a timed next episode, a `notice` discloses it. `time_known: false` means no clock time was announced (and undated episodes omit `airstamp` and `local_date`)
+- `local_time` converts TVmaze’s premiere-feed instant (`airstamp`) into the requested IANA `timezone`. A `notice` flags a timezone mismatch on a timed next episode. Regional delayed feeds may follow the carrier’s `airtime` clock label. When `time_known` is false, there is no usable instant to convert, even if a clock label is present
 - Misses carry a typed `miss_reason`: `show_not_found` (title) or `no_scheduled_episode` (with `previous_episode` when available; `Ended` shows omit check-back advice). A `show_id` that resolves to nothing throws `show_not_found_by_id`
 
 ---
@@ -83,7 +84,9 @@ TV data from TVmaze: shows, episode guides, cast, and air times. Find a show by 
 
 - `season` lists one season; `air_date` (`YYYY-MM-DD`) lists one day's episodes; omit both for the whole run. They cannot be combined. An empty day returns an empty list with a notice, an impossible date fails as `invalid_date`, and `season_not_found` names the seasons that exist
 - `air_date` matches the source's `airdate`, which can differ by a day from an episode's `local_date` on late-night slots
-- `include_specials` defaults to false, and each listing reports how many specials it filtered out. `limit` (default 50, max 250) sets page size; `next_cursor` / `has_more` continue the listing and `totalCount` counts before paging
+- `include_specials` defaults to false. Each listing reports how many specials it omitted. When included, `insignificant_special` entries join a season or whole run by `airdate` before paging, after other episodes on the same day. Undated insignificant specials come last
+- A season notice compares listed regular episodes with `episode_order` when fewer are listed than ordered. It counts the full season, regardless of page size or specials. If TVmaze returns 404 for a known show’s full list or a known season’s list, the tool reports `episode_list_unavailable`
+- `limit` (default 50, max 250) sets page size. `next_cursor` / `has_more` continue the listing and `totalCount` counts matches before paging
 
 ---
 
@@ -104,6 +107,7 @@ TV data from TVmaze: shows, episode guides, cast, and air times. Find a show by 
 ### `tvmaze_get_person` <sub>tool</sub>
 
 - Supply exactly one of `query` (name search) or `person_id` (from cast credits or a candidate). Search returns compact candidates with source scores and never picks one for you; ten candidates may mean the source cap, so narrow the name
+- Candidates and the selected person include `birthday` and `deathday` independently when recorded. A missing death date leaves living status unknown
 - A `person_id` returns the person and one `credit_kind`: `cast` (default), `guest`, or `crew`; optional `show_id` filters credits to one show before paging, and `limit` (default 50, max 250) and `cursor` apply only here. Guest `episode_id` chains to `tvmaze_get_cast`; `show_id` chains to `tvmaze_get_show` or `tvmaze_get_episodes`
 - Guest credits include `season`, `episode_number`, and `airdate` when known. Cast and crew credits include available `show_premiered`, `show_ended`, `show_status`, `channel`, `channel_type`, and `rating`
 - No candidates or credits is an empty success; a missing id is `person_not_found`
@@ -121,7 +125,7 @@ TVmaze-specific:
 
 Agent-friendly output:
 
-- No fabricated dates or clock times: an untimed record reports `time_known: false` and a date only, an undated episode omits `airstamp` and `local_date`, and absent fields render as `Not available` rather than `0` or `""`
+- When `time_known` is false, report only the date if available. An undated episode may retain an `airtime` label without a timestamp. Absent fields render as `Not available`
 - Typed errors on every tool, each with a `reason` and a recovery hint
 - Resolution misses are results: `tvmaze_lookup_show` and the title arm of `tvmaze_get_next_episode` return `found: false` with `guidance` for the next call
 - Output states what a call covered: the echoed query, `applied_feeds`, pre-page totals, and truncation against the source's caps

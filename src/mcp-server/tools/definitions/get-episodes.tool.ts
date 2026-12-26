@@ -31,6 +31,37 @@ function describeSeasons(seasons: SeasonShape[]): string {
   return contiguous && numbers.length > 1 ? `${first}-${last}` : numbers.join(', ');
 }
 
+/**
+ * TVmaze can return insignificant specials in a separate tail. Merge only
+ * those rows by programming day. Undated regulars stay in source order and
+ * never act as insertion points, even when they have a timestamp.
+ */
+function mergeSpecials(all: EpisodeShape[]): EpisodeShape[] {
+  const specials = all.filter((episode) => episode.type === 'insignificant_special');
+  if (specials.length === 0) return all;
+  specials.sort((a, b) => {
+    if (a.airdate === b.airdate) return 0;
+    if (!a.airdate) return 1;
+    if (!b.airdate) return -1;
+    return a.airdate < b.airdate ? -1 : 1;
+  });
+
+  const merged: EpisodeShape[] = [];
+  let next = 0;
+  for (const episode of all) {
+    if (episode.type === 'insignificant_special') continue;
+    if (episode.airdate) {
+      let special = specials[next];
+      while (special?.airdate && special.airdate < episode.airdate) {
+        merged.push(special);
+        special = specials[++next];
+      }
+    }
+    merged.push(episode);
+  }
+  return merged.concat(specials.slice(next));
+}
+
 export const getEpisodes = tool('tvmaze_get_episodes', {
   title: 'TVmaze Get Episodes',
   description:
@@ -51,6 +82,14 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
       when: 'The show has no season with the requested number.',
       recovery:
         'Call tvmaze_get_show for this id to see the seasons it has, then call tvmaze_get_episodes with one of those numbers.',
+    },
+    {
+      reason: 'episode_list_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'TVmaze returned 404 for the episode list of a known show or season.',
+      recovery:
+        'Call tvmaze_get_show to check the season list, then retry tvmaze_get_episodes later.',
+      retryable: true,
     },
     {
       reason: 'invalid_date',
@@ -131,7 +170,9 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
   output: z.object({
     episodes: z
       .array(Episode.describe('One episode of this show.'))
-      .describe('Episodes in airing order.'),
+      .describe(
+        'TVmaze airing order. For a season or the whole run, insignificant specials follow same-day episodes by airdate, with undated insignificant specials last. Other episodes keep source order.',
+      ),
     show: ShowSummary.describe('The show the episodes belong to.'),
     season: z
       .number()
@@ -161,7 +202,7 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
       .string()
       .optional()
       .describe(
-        'Guidance when the page was truncated, when nothing was recorded, or when specials were filtered out — every one that applies, joined. Absent otherwise.',
+        'Combined guidance for paging, clamped limits, empty listings, omitted specials and seasons with fewer listed regular episodes than ordered. Absent otherwise.',
       ),
   },
 
@@ -190,10 +231,9 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
     }
     const show = profile.show;
 
-    let all: EpisodeShape[];
-    if (input.season === undefined) {
-      all = listed ?? [];
-    } else {
+    let all = listed;
+    let order: number | undefined;
+    if (input.season !== undefined) {
       const season = profile.seasons.find((candidate) => candidate.number === input.season);
       if (!season) {
         throw ctx.fail(
@@ -202,13 +242,26 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
           { show_id: input.show_id, season: input.season },
         );
       }
-      all = (await service.getSeasonEpisodes(season.id, timezone, ctx)) ?? [];
+      order = season.episode_order;
+      all = await service.getSeasonEpisodes(season.id, timezone, ctx);
+    }
+    if (all === null) {
+      if (input.air_date === undefined) {
+        const scope = input.season === undefined ? '' : `, season ${input.season}`;
+        throw ctx.fail(
+          'episode_list_unavailable',
+          `TVmaze has no available episode list for show ${input.show_id}${scope}.`,
+        );
+      }
+      all = [];
     }
 
     // Every route this tool reads returns specials, so one local filter keeps
     // one contract across the arms and always knows how many it dropped.
     const matching = input.include_specials
-      ? all
+      ? input.air_date === undefined
+        ? mergeSpecials(all)
+        : all
       : all.filter((episode) => episode.type === 'regular');
     const omitted = all.length - matching.length;
 
@@ -225,7 +278,7 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
           `${show.name} has no episodes recorded yet. Call tvmaze_get_show to check its status and announced seasons.`,
         );
       }
-    } else if (matching.length === 0) {
+    } else if (all.length === 0) {
       fragments.push(
         `Season ${input.season} of ${show.name} has no episodes recorded. Call tvmaze_get_show to see which seasons exist.`,
       );
@@ -240,6 +293,17 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
       fragments.push(
         `${omitted} special(s) ${scope} were omitted. Call again with include_specials true to include them.`,
       );
+    }
+
+    if (order !== undefined) {
+      const regular = input.include_specials
+        ? all.reduce((count, episode) => count + Number(episode.type === 'regular'), 0)
+        : matching.length;
+      if (regular < order) {
+        fragments.push(
+          `Season ${input.season} has ${order} episode${order === 1 ? '' : 's'} ordered. TVmaze lists ${regular} regular episode${regular === 1 ? '' : 's'}.`,
+        );
+      }
     }
 
     const page = pageOf(matching, input.cursor, input.limit, ctx);
