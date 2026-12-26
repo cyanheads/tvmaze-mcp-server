@@ -2,9 +2,9 @@
 
 **Server:** tvmaze-mcp-server
 **Version:** 0.4.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -349,7 +349,7 @@ Skills are modular instructions in `framework-skills/` at the project root. Read
 
 **Agent skill directory:** Copy skills into the directory your agent discovers (Claude Code: `.claude/skills/`, others: equivalent). Skills then load as context without referencing `framework-skills/` paths. After framework updates, run the `maintenance` skill — Phase B re-syncs the agent directory.
 
-The published [TVmaze guide](skills/tvmaze-guide/SKILL.md) lives under root `skills/`. Use `framework-skills/add-skill/SKILL.md` when updating it.
+The published [TVmaze guide](skills/tvmaze-guide/SKILL.md) lives under root `skills/`. It ships in the plugins, npm package, Docker image, and MCPB bundle. The server exposes it over MCP through `createApp({ skills: 'skills' })`. Use `framework-skills/add-skill/SKILL.md` when updating it.
 
 Available skills:
 
@@ -361,7 +361,7 @@ Available skills:
 | `add-app-tool` | Scaffold an MCP App tool + paired UI resource |
 | `add-resource` | Scaffold a new resource definition |
 | `add-prompt` | Scaffold a new prompt definition |
-| `add-skill` | Author an opt-in skill for the agents calling this server through MCP or a plugin |
+| `add-skill` | Author a skill the server publishes in root `skills/` for the agents that use it — when one earns its place, structure, validation, delivery |
 | `add-service` | Scaffold a new service integration |
 | `add-test` | Scaffold test file for a tool, resource, or service |
 | `field-test` | Exercise tools/resources/prompts with real inputs, verify behavior, report issues |
@@ -399,6 +399,8 @@ When you complete a skill's checklist, check the boxes and add a completion time
 ## Commands
 
 **Runtime:** Scripts use Bun's native TypeScript execution — `bun run <cmd>` is the standard invocation. `npm run <cmd>` also works (npm delegates to bun).
+
+Keep `fast-check` on 4.x while the framework's peer range is `^4.9.0`. Recheck that range on each framework upgrade.
 
 | Command | Purpose |
 |:--------|:--------|
@@ -502,4 +504,6 @@ import { Episode, episodeLines, field } from './shared-schemas.js';
 - [ ] `.codex-plugin/plugin.json` populated — `name`, `version`, `description`, `repository`, `license` from `package.json`; `interface.displayName` = the unscoped repo name (never the npm scope — `lint:packaging` enforces this); `interface.shortDescription` from `package.json` description
 - [ ] `.codex-plugin/mcp.json` updated — server name key is the unscoped repo name; every user-supplied variable (API key, contact email, instance URL) is listed in `env_vars` so Codex forwards it from the user's environment. Never write `"KEY": ""` into `env` — an empty value replaces the user's exported key and is read as unset
 - [ ] `.claude-plugin/plugin.json` populated — `name`, `version`, `description`, `author`, `repository`, `license`, `keywords` from `package.json`; inline `mcpServers` entry keyed by the unscoped repo name. Every user-supplied variable is declared under `userConfig` (`type`, `title`, `description`; `sensitive: true` for keys and tokens; `required: true` or `default: ""`) and referenced from `env` as `"KEY": "${user_config.<option>}"` — mirror the `user_config` block in `manifest.json`. Never write `"KEY": ""` into `env`
+- [ ] Any new root dev path has a root-anchored line in `.mcpbignore`. Run `bun run bundle` and `bun run lint:packaging`.
+- [ ] Verify the TVmaze guide’s gates and identifier claims against live tool behavior with `field-test`.
 - [ ] `npm run devcheck` passes
