@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-12-26
+
+Episode guides place insignificant specials by programming date and flag seasons with fewer regular episodes listed than ordered.
+
 ## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-12-07
 
 TVmaze air-time labels and timezone disclosures, person credit filtering and carrier/rating context, undated episode handling, and opt-in usage reports.

@@ -1,6 +1,6 @@
 # tvmaze-mcp-server - Directory Structure
 
-Generated on: 2026-11-11 05:48:47
+Generated on: 2026-12-26 11:52:30
 
 ```text
 tvmaze-mcp-server/
@@ -207,6 +207,7 @@ tvmaze-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
