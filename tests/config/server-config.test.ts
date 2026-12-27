@@ -5,7 +5,10 @@
  * @module tests/config/server-config.test
  */
 
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '@/config/server-config.js';
 
 const ORIGINAL_BASE_URL = process.env.TVMAZE_BASE_URL;
 
@@ -19,8 +22,20 @@ async function parseWithBaseUrl(baseUrl: string | undefined) {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   if (ORIGINAL_BASE_URL === undefined) delete process.env.TVMAZE_BASE_URL;
   else process.env.TVMAZE_BASE_URL = ORIGINAL_BASE_URL;
+});
+
+describe('TVMAZE_MIRROR_DIR', () => {
+  it('persists across working directories and accepts an operator override', async () => {
+    vi.stubEnv('TVMAZE_MIRROR_DIR', undefined);
+    expect((await parseWithBaseUrl(undefined)).mirrorDir).toBe(
+      join(homedir(), '.cache', 'tvmaze-mcp-server'),
+    );
+    vi.stubEnv('TVMAZE_MIRROR_DIR', '/data/tvmaze');
+    expect((await parseWithBaseUrl(undefined)).mirrorDir).toBe('/data/tvmaze');
+  });
 });
 
 describe('TVMAZE_BASE_URL', () => {

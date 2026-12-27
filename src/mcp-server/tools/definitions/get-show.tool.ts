@@ -6,7 +6,6 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-
 import { getTvmazeService } from '@/services/tvmaze/tvmaze-service.js';
 import {
   Episode,
@@ -20,15 +19,18 @@ import {
   ShowSummary,
   seasonRow,
   showSummaryLines,
+  summaryLines,
 } from './shared-schemas.js';
+import { sourceUnavailable } from './source-unavailable.js';
 
 export const getShow = tool('tvmaze_get_show', {
   title: 'TVmaze Get Show',
   description:
-    'Fetch a television show by its TVmaze id: full profile, weekly broadcast slot, season list, and the previous and next episode when the source has them. This is the entry point for an id returned by tvmaze_search_shows or tvmaze_lookup_show. For the episode list itself use tvmaze_get_episodes, and for credits use tvmaze_get_cast.',
+    'Fetch a television show by its TVmaze id with alternate titles, weekly broadcast slot, seasons, and previous and next episodes when available. Use an id from tvmaze_search_shows or tvmaze_lookup_show. For episode lists use tvmaze_get_episodes, and for credits use tvmaze_get_cast.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
+    sourceUnavailable,
     {
       reason: 'show_not_found',
       code: JsonRpcErrorCode.NotFound,
@@ -84,10 +86,25 @@ export const getShow = tool('tvmaze_get_show', {
           'TVmaze’s usual premiere slot as a local 24-hour clock label, e.g. "22:00"; schedule_timezone names the selected carrier’s clock when known. Absent when there is no fixed slot.',
         ),
     }).describe('Full show profile.'),
+    akas: z
+      .array(
+        z
+          .object({
+            name: z.string().describe('Alternate title as recorded by TVmaze.'),
+            country: z
+              .string()
+              .optional()
+              .describe(
+                "Two-letter country code. Absent for an alternate title in the show's original country.",
+              ),
+          })
+          .describe('One alternate title and its territory.'),
+      )
+      .describe('Alternate titles in source order. Empty when none are recorded.'),
     seasons: z
       .array(Season.describe('One season of this show.'))
       .describe(
-        'Every season TVmaze records, in order. Pass a season number to tvmaze_get_episodes.',
+        'Every recorded season in order, including season plots when available for anthologies and other shows. Pass a season number to tvmaze_get_episodes.',
       ),
     next_episode: Episode.optional().describe(
       'The next episode scheduled to air. Absent when none is scheduled — a Running show between seasons has no next episode.',
@@ -135,15 +152,31 @@ export const getShow = tool('tvmaze_get_show', {
   format: (result) => {
     const lines: string[] = [`# ${inline(result.show.name)}`, ...showSummaryLines(result.show)];
     lines.push(
+      '',
       `${field('official_site', result.show.official_site)} | ${field('schedule_days', result.show.schedule_days)} | ${field('schedule_time', result.show.schedule_time)}`,
       field('schedule_timezone', result.show.schedule_timezone),
       field('timezone', result.timezone),
       '',
-      '## Seasons',
+      '## Alternate titles (akas)',
     );
-    lines.push(...SEASON_TABLE_HEADER);
-    if (result.seasons.length === 0) lines.push(`| ${NOT_AVAILABLE} | | | | | | | | |`);
+    if (!result.akas.length) lines.push('No alternate titles recorded.');
+    for (const aka of result.akas) {
+      lines.push(
+        `- ${field('name', aka.name)} | ${field('country', aka.country ?? 'Original country')}`,
+      );
+    }
+    lines.push('', '## Seasons', ...SEASON_TABLE_HEADER);
+    if (result.seasons.length === 0) lines.push(`| ${NOT_AVAILABLE} | | | | | | | | | | |`);
     for (const season of result.seasons) lines.push(seasonRow(season));
+    for (const season of result.seasons) {
+      if (season.summary) {
+        lines.push(
+          '',
+          `### Season ${season.number} (id ${season.id})`,
+          ...summaryLines(season.summary),
+        );
+      }
+    }
 
     if (result.next_episode) {
       lines.push('', '## Next episode', ...episodeLines(result.next_episode));

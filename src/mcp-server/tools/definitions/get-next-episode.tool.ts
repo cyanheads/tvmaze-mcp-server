@@ -6,8 +6,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-
-import { getTvmazeService } from '@/services/tvmaze/tvmaze-service.js';
+import { getTvmazeService, zonedParts } from '@/services/tvmaze/tvmaze-service.js';
 import {
   Episode,
   episodeLines,
@@ -17,14 +16,37 @@ import {
   ShowSummary,
   showSummaryLines,
 } from './shared-schemas.js';
+import { sourceUnavailable } from './source-unavailable.js';
 
+// Repairing "by" consumes the framework's pass before it can see this arm.
 const TIMEZONE_INPUT = z
-  .string()
-  .regex(/^[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+){0,2}$/)
+  .preprocess(
+    (value) => (value === '' ? undefined : value),
+    z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9_+-]+(\/[A-Za-z0-9_+-]+){0,2}$/)
+      .optional(),
+  )
   .optional()
   .describe(
     'IANA timezone name for the air time, e.g. "America/Los_Angeles". Defaults to the server-configured timezone.',
   );
+
+/** Compare clocks at the scheduled instant. TVmaze can supply a zone this runtime lacks. */
+function differsAt(airstamp: string, carrier: string, viewer: string): boolean {
+  if (carrier === viewer) return false;
+  const instant = new Date(airstamp);
+  const local = zonedParts(instant, viewer);
+  let source: Record<string, string>;
+  try {
+    source = zonedParts(instant, carrier);
+  } catch (error) {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
+  return ['year', 'month', 'day', 'hour', 'minute'].some((part) => source[part] !== local[part]);
+}
 
 export const getNextEpisode = tool('tvmaze_get_next_episode', {
   title: 'TVmaze Get Next Episode',
@@ -33,6 +55,7 @@ export const getNextEpisode = tool('tvmaze_get_next_episode', {
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
+    sourceUnavailable,
     {
       reason: 'show_not_found_by_id',
       code: JsonRpcErrorCode.NotFound,
@@ -104,7 +127,7 @@ export const getNextEpisode = tool('tvmaze_get_next_episode', {
       .string()
       .optional()
       .describe(
-        'Disclosure when the requested timezone differs from the carrier’s premiere-feed timezone on a timed next episode. Absent otherwise.',
+        'Delayed-feed guidance when the next episode’s premiere instant has different dates or clock times in the requested and carrier zones. Absent otherwise.',
       ),
   },
 
@@ -161,7 +184,8 @@ export const getNextEpisode = tool('tvmaze_get_next_episode', {
     if (
       detail.next_episode.time_known &&
       detail.show.schedule_timezone &&
-      timezone !== detail.show.schedule_timezone
+      detail.next_episode.airstamp &&
+      differsAt(detail.next_episode.airstamp, detail.show.schedule_timezone, timezone)
     ) {
       const airtimeLabel = detail.next_episode.airtime ? ` (${detail.next_episode.airtime})` : '';
       ctx.enrich.notice(

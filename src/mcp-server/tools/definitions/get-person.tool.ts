@@ -7,6 +7,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getTvmazeService } from '@/services/tvmaze/tvmaze-service.js';
 import { DEFAULT_PAGE_SIZE, enrichPage, pageOf } from './paging.js';
 import { Airdate, field, inline, noticeText } from './shared-schemas.js';
+import { sourceUnavailable } from './source-unavailable.js';
 
 const Person = z.object({
   id: z.number().describe('TVmaze person id; pass as person_id to select this person.'),
@@ -91,9 +92,10 @@ function personLines(person: z.infer<typeof Person>): string[] {
 export const getPerson = tool('tvmaze_get_person', {
   title: 'TVmaze Get Person',
   description:
-    'Search people by name to return candidates, then select a person_id to list their cast, guest, or crew credits. Name searches never select a person automatically. Pass show_id with person_id to filter credits to one show before paging. Credits preserve source order and page at 50 rows by default, up to 250 per call; returned show_id chains to tvmaze_get_show or tvmaze_get_episodes, and guest episode_id chains to tvmaze_get_cast with scope "episode".',
+    'Search people by name to return candidates, then select a person_id to list their cast, guest, or series-level crew credits. Name searches never select a person automatically. Pass show_id with person_id to filter credits to one show before paging. Credits default to source order. Set order to "newest" for descending guest airdate or series premiere date. Credits page at 50 rows by default, up to 250 per call; returned show_id chains to tvmaze_get_show or tvmaze_get_episodes, and guest episode_id chains to tvmaze_get_cast with scope "episode".',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
   errors: [
+    sourceUnavailable,
     {
       reason: 'person_not_found',
       code: JsonRpcErrorCode.NotFound,
@@ -126,7 +128,15 @@ export const getPerson = tool('tvmaze_get_person', {
       credit_kind: z
         .enum(['cast', 'guest', 'crew'])
         .optional()
-        .describe('Credit category for person_id only. Defaults to cast.'),
+        .describe(
+          'Credit category for person_id only. Defaults to cast. Crew covers series-level roles only.',
+        ),
+      order: z
+        .enum(['source', 'newest'])
+        .optional()
+        .describe(
+          'For person_id only. Defaults to source order. Newest sorts by guest episode airdate or cast and crew series premiere, which can predate the person joining. Undated rows come last. Repeat order and filters with cursor.',
+        ),
       show_id: z
         .number()
         .int()
@@ -155,12 +165,13 @@ export const getPerson = tool('tvmaze_get_person', {
       (input) =>
         !input.query ||
         (input.credit_kind === undefined &&
+          input.order === undefined &&
           input.show_id === undefined &&
           input.limit === undefined &&
           input.cursor === undefined),
       {
         message:
-          'credit_kind, show_id, limit, and cursor require person_id; omit them when searching query.',
+          'credit_kind, show_id, order, limit, and cursor require person_id; omit them when searching query.',
       },
     ),
   output: z.object({
@@ -179,11 +190,11 @@ export const getPerson = tool('tvmaze_get_person', {
     credit_kind: z
       .enum(['cast', 'guest', 'crew'])
       .optional()
-      .describe('Credit category returned for the selected person.'),
+      .describe('Credit category returned for the selected person. Crew is series-level.'),
     credits: z
       .array(Credit.describe('One compact credit.'))
       .optional()
-      .describe('Selected credits on this page, in source order.'),
+      .describe('Selected credits on this page, in the requested order.'),
     has_more: z.boolean().optional().describe('Whether further credit rows remain.'),
     next_cursor: z.string().optional().describe('Continuation token for the selected credit list.'),
   }),
@@ -236,20 +247,35 @@ export const getPerson = tool('tvmaze_get_person', {
       input.show_id === undefined
         ? credits
         : credits.filter((credit) => credit.show_id === input.show_id);
+    if (input.order === 'newest') {
+      const key = creditKind === 'guest' ? 'airdate' : 'show_premiered';
+      filtered.sort((a, b) => {
+        const left = a[key];
+        const right = b[key];
+        if (left === right) return 0;
+        return left === undefined || (right !== undefined && right > left) ? 1 : -1;
+      });
+    }
     const page = pageOf(filtered, input.cursor, input.limit ?? DEFAULT_PAGE_SIZE, ctx);
     const fragments: string[] = [];
+    const label = creditKind === 'crew' ? 'series-level crew' : creditKind;
+    if (creditKind === 'crew') {
+      fragments.push(
+        'Crew credits are series-level. For episode directors and writers, call tvmaze_get_cast with scope "episode" or "season" and include_crew: true.',
+      );
+    }
     if (filtered.length === 0) {
       if (input.show_id === undefined) {
         fragments.push(
-          `No ${creditKind} credits are recorded for this person. Try another credit_kind.`,
+          `No ${label} credits are recorded for this person. Try another credit_kind.`,
         );
       } else if (credits.length > 0) {
         fragments.push(
-          `No ${creditKind} credits match show_id ${input.show_id}. Omit show_id to browse all ${creditKind} credits, or try another credit_kind.`,
+          `No ${label} credits match show_id ${input.show_id}. Omit show_id to browse all ${label} credits, or try another credit_kind.`,
         );
       } else {
         fragments.push(
-          `No ${creditKind} credits match show_id ${input.show_id}; this person has no ${creditKind} credits recorded. Try another credit_kind.`,
+          `No ${label} credits match show_id ${input.show_id}; this person has no ${label} credits recorded. Try another credit_kind.`,
         );
       }
     }

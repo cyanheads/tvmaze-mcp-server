@@ -60,14 +60,43 @@ function service(overrides: Partial<ConstructorParameters<typeof TvmazeService>[
 // ---------------------------------------------------------------------------
 
 describe('stripHtml', () => {
+  it('preserves literal punctuation and prose around markup', () => {
+    expect(stripHtml('<p>M*A*S*H &amp; friends.</p><br>2035. News')).toBe(
+      'M*A*S*H & friends.\n\n2035. News',
+    );
+  });
+
+  it('bounds synopsis cleanup across a 64-fold input span', { timeout: 0 }, () => {
+    const measure = (length: number) => {
+      const text = '<a'.repeat(length / 2);
+      const begin = process.threadCpuUsage();
+      for (let i = 0; i < 4; i++) stripHtml(text);
+      const cpu = process.threadCpuUsage(begin);
+      return cpu.user + cpu.system;
+    };
+    measure(5000);
+    for (let size = 10000; size <= 320000; size *= 2) {
+      let ratio = Infinity;
+      let fastest = Infinity;
+      for (let trial = 0; trial < 3; trial++) {
+        const small = measure(5000);
+        const large = measure(size);
+        fastest = Math.min(fastest, large);
+        ratio = Math.min(ratio, large / Math.max(small, 1));
+      }
+      expect(fastest).toBeLessThan(500000);
+      expect(ratio).toBeLessThan(256);
+    }
+  });
+
   it('returns empty string for empty input', () => {
     expect(stripHtml('')).toBe('');
   });
 
-  it('converts the closed set of tags to markdown equivalents', () => {
+  it('removes emphasis tags without generating Markdown', () => {
     const html =
       '<p><b>Bold</b> and <i>italic</i> and <strong>strong</strong> and <em>em</em>.</p>';
-    expect(stripHtml(html)).toBe('**Bold** and *italic* and **strong** and *em*.');
+    expect(stripHtml(html)).toBe('Bold and italic and strong and em.');
   });
 
   it('converts <br> to newline and </p> to a blank line (opening <p> is dropped, not a separator)', () => {
@@ -222,7 +251,7 @@ describe('normalizeShow', () => {
       externals: { tvrage: 18164, thetvdb: 81189, imdb: 'tt0903747' },
     });
     expect(show.summary).toBe(
-      '**Breaking Bad** follows protagonist Walter White.\n\nA high school chemistry teacher.',
+      'Breaking Bad follows protagonist Walter White.\n\nA high school chemistry teacher.',
     );
     expect(show.image_url).toContain('original_untouched');
   });
@@ -597,7 +626,7 @@ describe('TvmazeService HTTP boundary', () => {
 
   it('getShowDetail returns null on a 404 (bad id)', async () => {
     http.route({
-      match: `${BASE_URL}/shows/99999999?embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons`,
+      match: `${BASE_URL}/shows/99999999?embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons&embed[]=akas`,
       respond: new Response(tvmazeErrorBody('Not Found', '', 404), { status: 404 }),
     });
     const detail = await service().getShowDetail(99_999_999, 'UTC', createMockContext(), {
@@ -613,7 +642,7 @@ describe('TvmazeService HTTP boundary', () => {
       _embedded: { previousepisode: rawEpisode(), seasons: [rawSeason()] },
     });
     http.route({
-      match: `${BASE_URL}/shows/169?embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons`,
+      match: `${BASE_URL}/shows/169?embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons&embed[]=akas`,
       respond: Response.json(raw),
     });
     const detail = await service().getShowDetail(169, 'UTC', createMockContext(), {
@@ -777,12 +806,17 @@ describe('TvmazeService HTTP boundary', () => {
     expect(entries).toEqual([]);
   });
 
-  it('getShowCast / getShowCrew return normalized rows with the differing shapes', async () => {
-    http.route({ match: `${BASE_URL}/shows/169/cast`, respond: Response.json([rawCastCredit()]) });
-    http.route({ match: `${BASE_URL}/shows/169/crew`, respond: Response.json([rawCrewCredit()]) });
-    const svc = service();
-    const cast = await svc.getShowCast(169, createMockContext());
-    const crew = await svc.getShowCrew(169, createMockContext());
+  it('getShowCredits normalizes both shapes in a single request', async () => {
+    http.route({
+      match: `${BASE_URL}/shows/169?embed[]=cast&embed[]=crew`,
+      respond: Response.json(
+        rawShow({ _embedded: { cast: [rawCastCredit()], crew: [rawCrewCredit()] } }),
+      ),
+    });
+    const result = await service().getShowCredits(169, true, createMockContext());
+    expect(http.calls).toHaveLength(1);
+    const cast = result?.cast;
+    const crew = result?.crew;
     expect(cast?.[0]).toMatchObject({
       person_name: 'Bryan Cranston',
       character_name: 'Walter White',
@@ -802,7 +836,7 @@ describe('TvmazeService HTTP boundary', () => {
         _embedded: { guestcast: [rawCastCredit()], guestcrew: [rawGuestCrewCredit()] },
       }),
     });
-    const credits = await service().getEpisodeCredits(2_939_679, createMockContext());
+    const credits = await service().getEpisodeCredits(2_939_679, true, createMockContext());
     expect(credits?.cast).toEqual([expect.objectContaining({ character_name: 'Walter White' })]);
     expect(credits?.crew).toEqual([
       expect.objectContaining({ person_name: 'Ben Stiller', credit_type: 'Director' }),
@@ -815,7 +849,14 @@ describe('TvmazeService HTTP boundary', () => {
       match: `${BASE_URL}/episodes/11?embed[]=guestcast&embed[]=guestcrew`,
       respond: Response.json({ ...rawEpisode(), _embedded: { guestcast: [] } }),
     });
-    await expect(service().getEpisodeCredits(11, createMockContext())).resolves.toEqual({
+    await expect(service().getEpisodeCredits(11, true, createMockContext())).resolves.toEqual({
+      subject: {
+        name: 'Pilot',
+        season: 1,
+        number: 1,
+        airdate: '2008-01-20',
+        url: 'https://www.tvmaze.com/episodes/11/breaking-bad-1x01-pilot',
+      },
       cast: [],
       crew: [],
     });
@@ -826,15 +867,17 @@ describe('TvmazeService HTTP boundary', () => {
       match: `${BASE_URL}/episodes/99999999?embed[]=guestcast&embed[]=guestcrew`,
       respond: new Response(tvmazeErrorBody('Not Found', '', 404), { status: 404 }),
     });
-    await expect(service().getEpisodeCredits(99_999_999, createMockContext())).resolves.toBeNull();
+    await expect(
+      service().getEpisodeCredits(99_999_999, true, createMockContext()),
+    ).resolves.toBeNull();
   });
 
-  it('getEpisodeGuestCast returns null on a 404', async () => {
+  it('getEpisodeCredits without crew returns null on a 404', async () => {
     http.route({
-      match: `${BASE_URL}/episodes/99999999/guestcast`,
+      match: `${BASE_URL}/episodes/99999999?embed[]=guestcast`,
       respond: new Response(tvmazeErrorBody('Not Found', '', 404), { status: 404 }),
     });
-    const guestCast = await service().getEpisodeGuestCast(99_999_999, createMockContext());
+    const guestCast = await service().getEpisodeCredits(99_999_999, false, createMockContext());
     expect(guestCast).toBeNull();
   });
 
@@ -993,20 +1036,36 @@ describe('TvmazeService HTTP boundary', () => {
   });
 
   it('caches an identical URL — the second call makes no new fetch', async () => {
-    http.route({ match: `${BASE_URL}/shows/169/cast`, respond: Response.json([rawCastCredit()]) });
+    http.route({
+      match: `${BASE_URL}/shows/169?embed[]=cast`,
+      respond: Response.json(rawShow({ _embedded: { cast: [rawCastCredit()] } })),
+    });
     const svc = service({ cacheTtlS: 300 });
     const ctx = createMockContext();
-    await svc.getShowCast(169, ctx);
-    await svc.getShowCast(169, ctx);
+    await svc.getShowCredits(169, false, ctx);
+    await svc.getShowCredits(169, false, ctx);
+    expect(http.calls).toHaveLength(1);
+  });
+
+  it('propagates the caller cancellation even for an exact cache hit', async () => {
+    http.route({ match: `${BASE_URL}/shows/169?embed[]=cast`, respond: Response.json(rawShow()) });
+    const svc = service({ cacheTtlS: 300 });
+    await svc.getShowCredits(169, false, createMockContext());
+    const reason = new Error('cancelled by caller');
+    const aborted = createMockContext({ signal: AbortSignal.abort(reason) });
+    await expect(svc.getShowCredits(169, false, aborted)).rejects.toBe(reason);
     expect(http.calls).toHaveLength(1);
   });
 
   it('does not cache when cacheTtlS is 0', async () => {
-    http.route({ match: `${BASE_URL}/shows/169/cast`, respond: Response.json([rawCastCredit()]) });
+    http.route({
+      match: `${BASE_URL}/shows/169?embed[]=cast`,
+      respond: Response.json(rawShow({ _embedded: { cast: [rawCastCredit()] } })),
+    });
     const svc = service({ cacheTtlS: 0 });
     const ctx = createMockContext();
-    await svc.getShowCast(169, ctx);
-    await svc.getShowCast(169, ctx);
+    await svc.getShowCredits(169, false, ctx);
+    await svc.getShowCredits(169, false, ctx);
     expect(http.calls).toHaveLength(2);
   });
 

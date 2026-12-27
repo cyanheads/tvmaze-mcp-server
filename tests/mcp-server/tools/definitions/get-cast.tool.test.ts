@@ -15,7 +15,11 @@ import {
   rawCastCredits,
   rawCrewCredit,
   rawCrewCredits,
+  rawEpisode,
+  rawEpisodeSpecial,
   rawGuestCrewCredit,
+  rawSeason,
+  rawShow,
   tvmazeErrorBody,
 } from '../../../fixtures/tvmaze-fixtures.js';
 import { errorEnvelope } from '../../../helpers/error-envelope.js';
@@ -27,15 +31,39 @@ import {
 const getHttp = installTvmazeToolHarness();
 
 describe('tvmaze_get_cast', () => {
+  function showRoutes(
+    cast: ReturnType<typeof rawCastCredits>,
+    crew: ReturnType<typeof rawCrewCredits>,
+  ) {
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=cast`,
+      respond: () => Response.json(rawShow({ _embedded: { cast } })),
+    });
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=cast&embed[]=crew`,
+      respond: () => Response.json(rawShow({ _embedded: { cast, crew } })),
+    });
+  }
+  it('matches folded Latin names without losing spelling or treating + as a word', async () => {
+    const person = { ...rawCastCredit().person, name: 'Álvaro  Mørte–D’Æß+' };
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=cast`,
+      respond: () => Response.json(rawShow({ _embedded: { cast: [rawCastCredit({ person })] } })),
+    });
+    const input = { scope: 'show', show_id: 169 } as const;
+    const result = await runToolContract(getCast, { ...input, name: "ALVARO Morte-D'Aess+" });
+    expect(result.structuredContent).toMatchObject({
+      cast: [{ person_name: person.name }],
+      cast_total: 1,
+    });
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('Álvaro') });
+    for (const name of ['Morte Plus', '´', 'Aess plus']) {
+      const miss = await runToolContract(getCast, { ...input, name });
+      expect(miss.structuredContent).toMatchObject({ cast: [], totalCount: 0 });
+    }
+  });
   it('finds crew-only roles, keeps crew present, and suggests crew only when excluded', async () => {
-    getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/shows/169/cast`,
-      respond: () => Response.json([rawCastCredit({ character: null })]),
-    });
-    getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/shows/169/crew`,
-      respond: () => Response.json([rawCrewCredit()]),
-    });
+    showRoutes([rawCastCredit({ character: null })], [rawCrewCredit()]);
     const missing = await runToolContract(getCast, {
       scope: 'show',
       show_id: 169,
@@ -87,20 +115,13 @@ describe('tvmaze_get_cast', () => {
       ];
       const crew = [rawCrewCredit({ type: 'Walter director' })];
       if (scope === 'show') {
-        getHttp().route({
-          match: `${TVMAZE_TEST_BASE_URL}/shows/169/cast`,
-          respond: () => Response.json(cast),
-        });
-        getHttp().route({
-          match: `${TVMAZE_TEST_BASE_URL}/shows/169/crew`,
-          respond: () => Response.json(crew),
-        });
+        showRoutes(cast, crew);
       } else {
         getHttp().route({
           match: `${TVMAZE_TEST_BASE_URL}/episodes/11?embed[]=guestcast&embed[]=guestcrew`,
           respond: () =>
             Response.json({
-              id: 11,
+              ...rawEpisode(),
               _embedded: {
                 guestcast: cast,
                 guestcrew: [rawGuestCrewCredit({ guestCrewType: 'Walter director' })],
@@ -144,10 +165,15 @@ describe('tvmaze_get_cast', () => {
   it.each(['show', 'episode'] as const)(
     'clamps oversized %s pages with honest short and past-end counts',
     async (scope) => {
-      const path = scope === 'show' ? '/shows/169/cast' : '/episodes/11/guestcast';
+      const path = scope === 'show' ? '/shows/169?embed[]=cast' : '/episodes/11?embed[]=guestcast';
       getHttp().route({
         match: `${TVMAZE_TEST_BASE_URL}${path}`,
-        respond: () => Response.json(rawCastCredits(3)),
+        respond: () =>
+          Response.json(
+            scope === 'show'
+              ? rawShow({ _embedded: { cast: rawCastCredits(3) } })
+              : rawEpisode({ _embedded: { guestcast: rawCastCredits(3) } }),
+          ),
       });
       const subject = scope === 'show' ? { scope, show_id: 169 } : { scope, episode_id: 11 };
       for (const offset of [0, 500]) {
@@ -172,8 +198,8 @@ describe('tvmaze_get_cast', () => {
   );
   it('lists the main cast for scope "show" without crew by default', async () => {
     getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/shows/169/cast`,
-      respond: Response.json([rawCastCredit()]),
+      match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=cast`,
+      respond: Response.json(rawShow({ _embedded: { cast: [rawCastCredit()] } })),
     });
 
     const result = await runToolContract(getCast, { scope: 'show', show_id: 169 });
@@ -192,15 +218,7 @@ describe('tvmaze_get_cast', () => {
   });
 
   it('includes crew (different shape: no character/self/voice) when include_crew is set', async () => {
-    getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/shows/169/cast`,
-      respond: Response.json([rawCastCredit()]),
-    });
-    getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/shows/169/crew`,
-      respond: Response.json([rawCrewCredit()]),
-    });
-
+    showRoutes([rawCastCredit()], [rawCrewCredit()]);
     const result = await runToolContract(getCast, {
       scope: 'show',
       show_id: 169,
@@ -218,12 +236,161 @@ describe('tvmaze_get_cast', () => {
     expect(text).toContain('Vince Gilligan');
   });
 
+  it('omits untrusted parent details on an episode without embeds', async () => {
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/episodes/11?embed[]=guestcast`,
+      respond: Response.json(
+        rawEpisode({
+          _links: { show: { href: 'https://invalid.test/shows/1', name: 'Untrusted' } },
+        }),
+      ),
+    });
+    const result = await runToolContract(getCast, { scope: 'episode', episode_id: 11 });
+    expect(result.structuredContent).toMatchObject({ cast: [], subject: { name: 'Pilot' } });
+    expect(result.structuredContent).not.toHaveProperty('subject.show_id');
+    expect(result.structuredContent).not.toHaveProperty('subject.show_name');
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('## Pilot') });
+    expect(getHttp().calls).toHaveLength(1);
+  });
+
+  describe('season guest credits', () => {
+    const input = { scope: 'season', show_id: 169, season: 1 } as const;
+    const profile = `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=seasons`;
+    const episodes = `${TVMAZE_TEST_BASE_URL}/seasons/1/episodes?embed[]=guestcast`;
+    function routeProfile() {
+      getHttp().route({
+        match: profile,
+        respond: () => Response.json(rawShow({ _embedded: { seasons: [rawSeason()] } })),
+      });
+    }
+    it('preserves episode order, specials and attribution across the crew boundary', async () => {
+      routeProfile();
+      const both = {
+        guestcast: [rawCastCredit()],
+        guestcrew: [rawGuestCrewCredit({ guestCrewType: 'Diréctor' })],
+      };
+      getHttp().route({
+        match: `${episodes}&embed[]=guestcrew`,
+        respond: () =>
+          Response.json([
+            rawEpisode({ _embedded: both }),
+            rawEpisodeSpecial({ season: 1, number: null, airdate: null, _embedded: both }),
+          ]),
+      });
+      const args = { ...input, include_crew: true, limit: 3 };
+      const result = await runToolContract(getCast, args);
+      expect(result.structuredContent).toMatchObject({
+        subject_id: 1,
+        subject: {
+          name: 'Breaking Bad',
+          show_id: 169,
+          season: 1,
+          url: 'https://www.tvmaze.com/seasons/1/breaking-bad-season-1',
+        },
+        cast: [
+          { episode_id: 11, episode_number: 1, episode_name: 'Pilot', airdate: '2008-01-20' },
+          { episode_id: 12, episode_type: 'significant_special' },
+        ],
+        crew: [{ episode_id: 11, credit_type: 'Diréctor' }],
+        cast_total: 2,
+        crew_total: 2,
+        totalCount: 4,
+      });
+      expect(result.structuredContent).not.toHaveProperty('cast.1.episode_number');
+      expect(result.structuredContent).not.toHaveProperty('cast.1.airdate');
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining('Breaking Bad — Season 1'),
+      });
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining('A Christmas Special'),
+      });
+      expect(getHttp().calls).toHaveLength(2);
+      const next = await runToolContract(getCast, {
+        ...args,
+        cursor: (result.structuredContent as { next_cursor: string }).next_cursor,
+        limit: 500,
+      });
+      expect(next.structuredContent).toMatchObject({
+        cast: [],
+        crew: [{ episode_id: 12 }],
+        cap: 250,
+        shown: 1,
+        has_more: false,
+      });
+      const roles = await runToolContract(getCast, { ...args, name: 'director' });
+      expect(roles.structuredContent).toMatchObject({ cast: [], crew_total: 2, totalCount: 2 });
+      const miss = await runToolContract(getCast, { ...args, name: 'Pilot' });
+      expect(miss.structuredContent).toMatchObject({
+        totalCount: 0,
+        notice: expect.stringContaining('No credits match'),
+      });
+      const past = await runToolContract(getCast, {
+        ...args,
+        cursor: encodeCursor({ offset: 50, limit: 1 }),
+      });
+      expect(past.structuredContent).toMatchObject({
+        cast: [],
+        crew: [],
+        totalCount: 4,
+        has_more: false,
+      });
+      expect(past.structuredContent).not.toHaveProperty('notice');
+    });
+    it('defaults to cast only with an empty season', async () => {
+      routeProfile();
+      getHttp().route({ match: episodes, respond: Response.json([]) });
+      const result = await runToolContract(getCast, input);
+      expect(result.structuredContent).toMatchObject({
+        cast: [],
+        totalCount: 0,
+        notice: expect.stringContaining('this season'),
+      });
+      expect(result.structuredContent).not.toHaveProperty('crew');
+      expect(result.structuredContent).not.toHaveProperty('crew_total');
+    });
+    it.each(['show_not_found', 'season_not_found', 'episode_list_unavailable'] as const)(
+      'reports %s with recovery',
+      async (reason) => {
+        const missing = new Response(tvmazeErrorBody('Not Found', '', 404), { status: 404 });
+        if (reason === 'show_not_found') getHttp().route({ match: profile, respond: missing });
+        else routeProfile();
+        if (reason === 'episode_list_unavailable')
+          getHttp().route({ match: episodes, respond: missing });
+        const result = await runToolContract(getCast, {
+          ...input,
+          season: reason === 'season_not_found' ? 2 : 1,
+        });
+        expect(errorEnvelope(result.structuredContent).error).toMatchObject({
+          data: {
+            reason,
+            recovery: { hint: expect.stringContaining('tvmaze_get_') },
+            ...(reason === 'episode_list_unavailable' ? { retryable: true } : {}),
+          },
+        });
+        expect(result.content[0]).toMatchObject({ text: expect.stringContaining(reason) });
+        if (reason === 'season_not_found')
+          expect(result.content[0]).toMatchObject({
+            text: expect.stringContaining('Available seasons: 1'),
+          });
+      },
+    );
+    it('rejects invalid season numbers before fetching', async () => {
+      for (const season of [0, -1, 1.5])
+        expect((await runToolContract(getCast, { ...input, season })).isError).toBe(true);
+      expect(getHttp().calls).toHaveLength(0);
+    });
+  });
   it('lists an episode’s guest cast for scope "episode"', async () => {
     getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/episodes/11/guestcast`,
-      respond: Response.json([
-        rawCastCredit({ person: { id: 9, url: 'https://x', name: 'Guest Star' } }),
-      ]),
+      match: `${TVMAZE_TEST_BASE_URL}/episodes/11?embed[]=guestcast`,
+      respond: Response.json(
+        rawEpisode({
+          _links: { show: { href: 'https://api.tvmaze.com/shows/169', name: 'Breaking Bad' } },
+          _embedded: {
+            guestcast: [rawCastCredit({ person: { id: 9, url: 'https://x', name: 'Guest Star' } })],
+          },
+        }),
+      ),
     });
 
     const result = await runToolContract(getCast, { scope: 'episode', episode_id: 11 });
@@ -231,13 +398,21 @@ describe('tvmaze_get_cast', () => {
       cast: [{ person_name: 'Guest Star' }],
       scope: 'episode',
       subject_id: 11,
+      subject: {
+        name: 'Pilot',
+        show_id: 169,
+        show_name: 'Breaking Bad',
+        number: 1,
+        season: 1,
+        airdate: '2008-01-20',
+      },
     });
   });
 
   it('emits a zero-hit notice for scope "show" with no cast recorded', async () => {
     getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/shows/169/cast`,
-      respond: Response.json([]),
+      match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=cast`,
+      respond: Response.json(rawShow({ _embedded: { cast: [] } })),
     });
 
     const result = await runToolContract(getCast, { scope: 'show', show_id: 169 });
@@ -251,8 +426,8 @@ describe('tvmaze_get_cast', () => {
 
   it('emits a zero-hit notice for scope "episode" with no guest cast recorded', async () => {
     getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/episodes/11/guestcast`,
-      respond: Response.json([]),
+      match: `${TVMAZE_TEST_BASE_URL}/episodes/11?embed[]=guestcast`,
+      respond: Response.json(rawEpisode({ _embedded: { guestcast: [] } })),
     });
 
     const result = await runToolContract(getCast, { scope: 'episode', episode_id: 11 });
@@ -264,7 +439,7 @@ describe('tvmaze_get_cast', () => {
 
   it('produces show_not_found on both surfaces for a bad show id', async () => {
     getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/shows/99999999/cast`,
+      match: `${TVMAZE_TEST_BASE_URL}/shows/99999999?embed[]=cast`,
       respond: new Response(tvmazeErrorBody('Not Found', '', 404), { status: 404 }),
     });
 
@@ -293,14 +468,7 @@ describe('tvmaze_get_cast', () => {
     ];
 
     function routeShow(castCount: number, crewCount: number) {
-      getHttp().route({
-        match: `${TVMAZE_TEST_BASE_URL}/shows/169/cast`,
-        respond: () => Response.json(rawCastCredits(castCount)),
-      });
-      getHttp().route({
-        match: `${TVMAZE_TEST_BASE_URL}/shows/169/crew`,
-        respond: () => Response.json(rawCrewCredits(crewCount)),
-      });
+      showRoutes(rawCastCredits(castCount), rawCrewCredits(crewCount));
     }
 
     it('returns the first 50 cast rows by default, with the full count and a next_cursor', async () => {
@@ -400,8 +568,8 @@ describe('tvmaze_get_cast', () => {
 
     it('pages scope "episode" the same way', async () => {
       getHttp().route({
-        match: `${TVMAZE_TEST_BASE_URL}/episodes/11/guestcast`,
-        respond: () => Response.json(rawCastCredits(6)),
+        match: `${TVMAZE_TEST_BASE_URL}/episodes/11?embed[]=guestcast`,
+        respond: () => Response.json(rawEpisode({ _embedded: { guestcast: rawCastCredits(6) } })),
       });
       const page1 = await runToolContract(getCast, { scope: 'episode', episode_id: 11, limit: 4 });
       expect(personIds(page1)).toEqual([1, 2, 3, 4]);
@@ -458,7 +626,7 @@ describe('tvmaze_get_cast', () => {
       getHttp().route({
         match: embedUrl,
         respond: Response.json({
-          id: 11,
+          ...rawEpisode(),
           _embedded: {
             guestcast: rawCastCredits(2),
             guestcrew: [
@@ -509,7 +677,7 @@ describe('tvmaze_get_cast', () => {
       getHttp().route({
         match: embedUrl,
         respond: Response.json({
-          id: 11,
+          ...rawEpisode(),
           _embedded: { guestcast: rawCastCredits(3), guestcrew: [] },
         }),
       });
@@ -522,16 +690,16 @@ describe('tvmaze_get_cast', () => {
       expect((result.content[0] as { text: string }).text).toContain('## Crew\nNot available');
     });
 
-    it('makes the single /guestcast request and returns no crew key without include_crew', async () => {
+    it('makes the single ?embed[]=guestcast request and returns no crew key without include_crew', async () => {
       getHttp().route({
-        match: `${TVMAZE_TEST_BASE_URL}/episodes/11/guestcast`,
-        respond: Response.json(rawCastCredits(1)),
+        match: `${TVMAZE_TEST_BASE_URL}/episodes/11?embed[]=guestcast`,
+        respond: Response.json(rawEpisode({ _embedded: { guestcast: rawCastCredits(1) } })),
       });
       const result = await runToolContract(getCast, { scope: 'episode', episode_id: 11 });
       expect(result.structuredContent).not.toHaveProperty('crew');
       expect(result.structuredContent).not.toHaveProperty('crew_total');
       expect(getHttp().calls.map((call) => call.request.url)).toEqual([
-        `${TVMAZE_TEST_BASE_URL}/episodes/11/guestcast`,
+        `${TVMAZE_TEST_BASE_URL}/episodes/11?embed[]=guestcast`,
       ]);
     });
 
@@ -556,7 +724,7 @@ describe('tvmaze_get_cast', () => {
         match: embedUrl,
         respond: () =>
           Response.json({
-            id: 11,
+            ...rawEpisode(),
             _embedded: {
               guestcast: rawCastCredits(3),
               guestcrew: [
@@ -596,7 +764,7 @@ describe('tvmaze_get_cast', () => {
 
   it('produces episode_not_found on both surfaces for a bad episode id', async () => {
     getHttp().route({
-      match: `${TVMAZE_TEST_BASE_URL}/episodes/99999999/guestcast`,
+      match: `${TVMAZE_TEST_BASE_URL}/episodes/99999999?embed[]=guestcast`,
       respond: new Response(tvmazeErrorBody('Not Found', '', 404), { status: 404 }),
     });
 

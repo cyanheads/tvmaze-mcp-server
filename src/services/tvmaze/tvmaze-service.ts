@@ -6,7 +6,7 @@
  * @module services/tvmaze/tvmaze-service
  */
 
-import type { Context } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import {
   JsonRpcErrorCode,
@@ -15,8 +15,13 @@ import {
   serviceUnavailable,
   validationError,
 } from '@cyanheads/mcp-ts-core/errors';
-import type { Pacer } from '@cyanheads/mcp-ts-core/utils';
-import { createPacer, fetchWithTimeout, withRetry } from '@cyanheads/mcp-ts-core/utils';
+import type { Pacer, RequestContext } from '@cyanheads/mcp-ts-core/utils';
+import {
+  createPacer,
+  fetchWithTimeout,
+  requestContextService,
+  withRetry,
+} from '@cyanheads/mcp-ts-core/utils';
 
 import { getServerConfig } from '@/config/server-config.js';
 import type {
@@ -108,9 +113,6 @@ export function decodeHtmlEntities(text: string): string {
   );
 }
 
-/** Any tag in the source markup, where every `<` is markup rather than prose. */
-const TAG = /<[^>]+>/g;
-
 /**
  * A `<` that opens an element name, matched without its tag. It is removed from
  * the *decoded* text, where the surrounding characters are prose: dropping the
@@ -120,23 +122,8 @@ const TAG = /<[^>]+>/g;
 const ELEMENT_OPENER = /<(?=\/?[a-zA-Z])/g;
 
 /**
- * Remove every match, then look again. One pass moves past the text it splices
- * together, so a tag assembled out of two fragments survives it.
- */
-function removeToFixpoint(text: string, pattern: RegExp): string {
-  let out = text;
-  for (let previous = ''; out !== previous; ) {
-    previous = out;
-    out = out.replace(pattern, '');
-  }
-  return out;
-}
-
-/**
- * Strip a community-authored TVmaze summary to plain text. The markup is a
- * closed set — `<p>`, `<b>`, `<i>`, `<em>`, `<strong>`, `<br>`, the occasional
- * `<a>` — so emphasis maps to its Markdown equivalent and everything else is
- * dropped. The prose itself is never rewritten or spell-corrected.
+ * Keep plain text and line breaks in one forward pass. Generated emphasis
+ * would be indistinguishable from punctuation in the contributor's prose.
  *
  * Decoding is what makes the second pass necessary: `&lt;script&gt;` is not a
  * tag while the tag pass runs and is one immediately after, so a summary could
@@ -144,12 +131,21 @@ function removeToFixpoint(text: string, pattern: RegExp): string {
  */
 export function stripHtml(html: string): string {
   if (!html) return '';
-  const markup = html
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p\s*>/gi, '\n\n')
-    .replace(/<\/?(?:b|strong)(?:\s[^>]*)?>/gi, '**')
-    .replace(/<\/?(?:i|em)(?:\s[^>]*)?>/gi, '*');
-  return decodeHtmlEntities(removeToFixpoint(markup, TAG))
+  let text = '';
+  let from = 0;
+  while (from < html.length) {
+    const start = html.indexOf('<', from);
+    if (start < 0) break;
+    const end = html.indexOf('>', start + 1);
+    if (end < 0) break;
+    text += html.slice(from, start);
+    const tag = html.slice(start + 1, end);
+    if (/^br\s*\/?$/i.test(tag)) text += '\n';
+    else if (/^\/p\s*$/i.test(tag)) text += '\n\n';
+    else if (!tag) text += '<>';
+    from = end + 1;
+  }
+  return decodeHtmlEntities(text + html.slice(from))
     .replace(ELEMENT_OPENER, '')
     .replace(CONTROL_CHARACTERS, (character) =>
       character === '\n' || character === '\t' ? character : '',
@@ -181,7 +177,7 @@ export function assertTimezone(timeZone: string): string {
 }
 
 /** Break an instant into its calendar and clock parts in one IANA zone. */
-function zonedParts(instant: Date, timeZone: string): Record<string, string> {
+export function zonedParts(instant: Date, timeZone: string): Record<string, string> {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
     year: 'numeric',
@@ -284,14 +280,8 @@ function channelFields(selected: ReturnType<typeof selectedCarrier>) {
   };
 }
 
-/** Normalize a show record into the show summary search, lookup, and episode tools share. */
-export function normalizeShow(
-  raw: RawShow,
-  preferred: keyof Carriers = 'web_channel',
-): ShowSummary {
-  const externals = raw.externals ?? {};
-  const summary = raw.summary ? stripHtml(raw.summary) : '';
-  const carriers = carriersOf(raw);
+/** Normalize discovery fields without parsing a synopsis for every show in the catalog. */
+export function normalizeIndexedShow(raw: RawShow) {
   return {
     id: raw.id,
     name: raw.name,
@@ -299,16 +289,29 @@ export function normalizeShow(
     ...(raw.type ? { type: raw.type } : {}),
     ...(raw.language ? { language: raw.language } : {}),
     ...(raw.status ? { status: raw.status } : {}),
+    genres: raw.genres ?? [],
     ...(raw.premiered ? { premiered: raw.premiered } : {}),
     ...(raw.ended ? { ended: raw.ended } : {}),
-    genres: raw.genres ?? [],
+    ...(typeof raw.rating?.average === 'number' ? { rating: raw.rating.average } : {}),
+    ...carriersOf(raw),
+  };
+}
+
+/** Normalize a show record into the show summary search, lookup, and episode tools share. */
+export function normalizeShow(
+  raw: RawShow,
+  preferred: keyof Carriers = 'web_channel',
+): ShowSummary {
+  const externals = raw.externals ?? {};
+  const summary = raw.summary ? stripHtml(raw.summary) : '';
+  const show = normalizeIndexedShow(raw);
+  return {
+    ...show,
     ...(typeof raw.runtime === 'number' ? { runtime_minutes: raw.runtime } : {}),
     ...(typeof raw.averageRuntime === 'number'
       ? { average_runtime_minutes: raw.averageRuntime }
       : {}),
-    ...(typeof raw.rating?.average === 'number' ? { rating: raw.rating.average } : {}),
-    ...carriers,
-    ...channelFields(selectedCarrier(carriers, preferred)),
+    ...channelFields(selectedCarrier(show, preferred)),
     externals: {
       ...(externals.imdb ? { imdb: externals.imdb } : {}),
       ...(typeof externals.thetvdb === 'number' ? { thetvdb: externals.thetvdb } : {}),
@@ -394,11 +397,14 @@ export function normalizeEpisode(raw: RawEpisode, timeZone: string): Episode {
 
 /** Normalize a season header. */
 export function normalizeSeason(raw: RawSeason): Season {
+  const summary = raw.summary ? stripHtml(raw.summary) : '';
   const carriers = carriersOf(raw);
   const channel = selectedCarrier(carriers, 'web_channel')?.carrier.name;
   return {
     id: raw.id,
     number: raw.number,
+    url: raw.url,
+    ...(summary ? { summary } : {}),
     ...(raw.name ? { name: raw.name } : {}),
     ...(typeof raw.episodeOrder === 'number' ? { episode_order: raw.episodeOrder } : {}),
     ...(raw.premiereDate ? { premiere_date: raw.premiereDate } : {}),
@@ -459,10 +465,9 @@ function normalizePerson(raw: RawPerson): Person {
   };
 }
 
-/** Project embedded credit identities; guest show links never trigger a lookup. */
-function normalizePersonCredit(raw: RawPersonCredit, configuredOrigin: string): PersonCredit {
-  const { show, episode, character } = raw._embedded ?? {};
-  const link = episode?._links?.show;
+/** Only trusted links can supply an episode's parent show identity. */
+function linkedShow(episode: RawEpisode, configuredOrigin: string) {
+  const link = episode._links?.show;
   const url = link?.href ? URL.parse(link.href) : null;
   const match =
     url &&
@@ -474,6 +479,15 @@ function normalizePersonCredit(raw: RawPersonCredit, configuredOrigin: string): 
       ? /^\/shows\/([1-9]\d*)$/.exec(url.pathname)
       : null;
   const linkedId = match ? Number(match[1]) : undefined;
+  return linkedId && Number.isSafeInteger(linkedId)
+    ? { show_id: linkedId, ...(link?.name ? { show_name: link.name } : {}) }
+    : undefined;
+}
+
+/** Project embedded credit identities; guest show links never trigger a lookup. */
+function normalizePersonCredit(raw: RawPersonCredit, configuredOrigin: string): PersonCredit {
+  const { show, episode, character } = raw._embedded ?? {};
+  const linked = episode && linkedShow(episode, configuredOrigin);
   const selected = show ? selectedCarrier(carriersOf(show), 'web_channel') : undefined;
   return {
     ...(show
@@ -487,12 +501,8 @@ function normalizePersonCredit(raw: RawPersonCredit, configuredOrigin: string): 
           ...(selected ? { channel: selected.carrier.name, channel_type: selected.type } : {}),
           ...(typeof show.rating?.average === 'number' ? { rating: show.rating.average } : {}),
         }
-      : linkedId && Number.isSafeInteger(linkedId)
-        ? {
-            show_id: linkedId,
-            show_url: `https://www.tvmaze.com/shows/${linkedId}`,
-            ...(link?.name ? { show_name: link.name } : {}),
-          }
+      : linked
+        ? { ...linked, show_url: `https://www.tvmaze.com/shows/${linked.show_id}` }
         : {}),
     ...(episode
       ? {
@@ -580,13 +590,52 @@ function pathId(value: number, fieldName: string): string {
   return String(value);
 }
 
+// A missing embed means no rows. A present but unreadable list cannot establish that.
+const identity = z.object({ id: z.int(), name: z.string(), url: z.string().min(1) });
+const credits = z.array(z.object({ person: identity })).optional();
+const showCredits = identity.extend({
+  _embedded: z.object({ cast: credits, crew: credits }).nullish(),
+});
+const episodeCredits = identity.extend({
+  _embedded: z.object({ guestcast: credits, guestcrew: credits }).nullish(),
+});
+const seasonCredits = z.array(episodeCredits);
+const seasonHeader = z.object({
+  id: z.int(),
+  number: z.int(),
+  summary: z.string().nullish(),
+});
+const showSeasons = z.object({
+  _embedded: z.object({ seasons: z.array(seasonHeader).optional() }).nullish(),
+});
+const showProfile = z.object({
+  _embedded: z
+    .object({
+      seasons: z.array(seasonHeader.extend({ url: z.string().min(1) })).optional(),
+      akas: z
+        .array(
+          z.object({
+            name: z.string(),
+            // Only an explicit null identifies a title in the original country.
+            country: z.object({ code: z.string().regex(/^[A-Za-z]{2}$/) }).nullable(),
+          }),
+        )
+        .optional(),
+    })
+    .nullish(),
+});
+
 /** How one upstream request should classify its failures. */
 interface RequestOptions {
+  /** Bulk inputs have their own storage and must not evict interactive responses. */
+  bulk?: 'index' | 'schedule';
+  /** Check the requested embeds once, before admitting a response to the cache. */
+  embeds?: z.ZodType;
   /** Map an upstream 404 onto `null` instead of letting it surface as a thrown NotFound. */
   notFoundAsNull?: boolean;
   /** Log label for the retry ladder. */
   operation: string;
-  /** Contract reason to stamp on an upstream outage, so the wire carries it. */
+  /** Override the shared source_unavailable reason for routes with specific recovery. */
   unavailableReason?: string;
 }
 
@@ -598,6 +647,12 @@ export class TvmazeService {
   private readonly defaultCountry: string;
   private readonly cache: ResponseCache;
   private readonly pacer: Pacer;
+  private readonly indexPacer = createPacer({
+    name: 'tvmaze-index',
+    limits: [{ requests: 9, perMs: 10_000 }],
+    minStartGapMs: Math.ceil(10_000 / 9),
+    maxConcurrent: 1,
+  });
 
   constructor(options: {
     baseUrl: string;
@@ -629,6 +684,7 @@ export class TvmazeService {
 
   /** Release the pacer's dispatch timer and reject anything still queued. */
   dispose(): void {
+    this.indexPacer.dispose();
     this.pacer.dispose();
     this.cache.clear();
   }
@@ -647,6 +703,35 @@ export class TvmazeService {
   // Shows
   // -------------------------------------------------------------------------
 
+  /** Walk ID buckets until TVmaze responds with the terminal 404, including short pages. */
+  getIndexPage(page: number, signal: AbortSignal): Promise<RawShow[] | null> {
+    const ctx = requestContextService.createRequestContext({ operation: 'tvmaze.getIndexPage' });
+    return this.fetchJson<RawShow[]>(
+      `/shows?page=${page}`,
+      { ...ctx, signal },
+      {
+        operation: 'tvmaze.getIndexPage',
+        notFoundAsNull: true,
+        bulk: 'index',
+      },
+    );
+  }
+
+  /** Fetch the daily file without retaining the unfiltered response. */
+  async getFullSchedule(ctx: Context): Promise<RawEpisode[]> {
+    const rows = await this.fetchJson<RawEpisode[]>('/schedule/full', ctx, {
+      operation: 'tvmaze.getFullSchedule',
+      bulk: 'schedule',
+    });
+    if (!Array.isArray(rows)) {
+      throw serviceUnavailable('TVmaze returned an unreadable schedule.', {
+        reason: 'source_unavailable',
+        retryable: true,
+      });
+    }
+    return rows;
+  }
+
   /** Fuzzy title search. The source hard-caps this at 10 rows and offers no paging. */
   async searchShows(query: string, ctx: Context): Promise<ShowSearchHit[]> {
     const rows = await this.fetchJson<RawSearchHit[]>(
@@ -657,7 +742,7 @@ export class TvmazeService {
     return (rows ?? []).map((row) => ({ ...normalizeShow(row.show), match_score: row.score }));
   }
 
-  /** Full profile for one TVmaze id, with the previous/next episode and season embeds. */
+  /** Include seasons and alternate titles only for the full profile. */
   async getShowDetail(
     showId: number,
     timeZone: string,
@@ -665,10 +750,11 @@ export class TvmazeService {
     options: { seasons: boolean },
   ): Promise<ShowDetail | null> {
     const embeds = options.seasons
-      ? 'embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons'
+      ? 'embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons&embed[]=akas'
       : 'embed[]=nextepisode&embed[]=previousepisode';
     const raw = await this.fetchJson<RawShow>(`/shows/${showId}?${embeds}`, ctx, {
       operation: 'tvmaze.getShow',
+      embeds: showProfile,
       notFoundAsNull: true,
     });
     return raw ? this.toShowDetail(raw, timeZone) : null;
@@ -683,7 +769,7 @@ export class TvmazeService {
     const raw = await this.fetchJson<RawShow>(
       `/singlesearch/shows?q=${encodeURIComponent(title)}&embed[]=nextepisode&embed[]=previousepisode`,
       ctx,
-      { operation: 'tvmaze.singleSearchShow', notFoundAsNull: true },
+      { operation: 'tvmaze.singleSearchShow', notFoundAsNull: true, embeds: showProfile },
     );
     return raw ? this.toShowDetail(raw, timeZone) : null;
   }
@@ -722,6 +808,7 @@ export class TvmazeService {
   ): Promise<{ show: ShowSummary; seasons: Season[] } | null> {
     const raw = await this.fetchJson<RawShow>(`/shows/${showId}?embed[]=seasons`, ctx, {
       operation: 'tvmaze.getShowWithSeasons',
+      embeds: showSeasons,
       notFoundAsNull: true,
     });
     if (!raw) return null;
@@ -754,11 +841,16 @@ export class TvmazeService {
    * the same order — so asking for it always lets the caller filter locally and
    * count what it dropped, and both settings of the filter share one cache entry.
    */
-  async getShowEpisodes(showId: number, timeZone: string, ctx: Context): Promise<Episode[] | null> {
-    const rows = await this.fetchJson<RawEpisode[]>(`/shows/${showId}/episodes?specials=1`, ctx, {
+  getShowEpisodeList(showId: number, ctx: Context): Promise<RawEpisode[] | null> {
+    return this.fetchJson<RawEpisode[]>(`/shows/${showId}/episodes?specials=1`, ctx, {
       operation: 'tvmaze.getShowEpisodes',
       notFoundAsNull: true,
     });
+  }
+
+  /** Normalize every episode only for a whole-run listing. */
+  async getShowEpisodes(showId: number, timeZone: string, ctx: Context): Promise<Episode[] | null> {
+    const rows = await this.getShowEpisodeList(showId, ctx);
     return rows ? rows.map((row) => normalizeEpisode(row, timeZone)) : null;
   }
 
@@ -873,51 +965,70 @@ export class TvmazeService {
     return (rows ?? []).map((row) => normalizePersonCredit(row, origin));
   }
 
-  /** A show's main cast. `null` when the show does not exist. */
-  async getShowCast(showId: number, ctx: Context): Promise<CastCredit[] | null> {
-    const rows = await this.fetchJson<RawCastCredit[]>(`/shows/${showId}/cast`, ctx, {
-      operation: 'tvmaze.getShowCast',
-      notFoundAsNull: true,
-    });
-    return rows ? rows.map(normalizeCastCredit) : null;
-  }
-
-  /** A show's crew credits. `null` when the show does not exist. */
-  async getShowCrew(showId: number, ctx: Context): Promise<CastCredit[] | null> {
-    const rows = await this.fetchJson<RawCrewCredit[]>(`/shows/${showId}/crew`, ctx, {
-      operation: 'tvmaze.getShowCrew',
-      notFoundAsNull: true,
-    });
-    return rows ? rows.map(normalizeCrewCredit) : null;
-  }
-
-  /** One episode's guest cast. `null` when the episode does not exist. */
-  async getEpisodeGuestCast(episodeId: number, ctx: Context): Promise<CastCredit[] | null> {
-    const rows = await this.fetchJson<RawCastCredit[]>(`/episodes/${episodeId}/guestcast`, ctx, {
-      operation: 'tvmaze.getEpisodeGuestCast',
-      notFoundAsNull: true,
-    });
-    return rows ? rows.map(normalizeCastCredit) : null;
-  }
-
-  /**
-   * One episode's guest cast and guest crew, from a single request that embeds
-   * both. `null` when the episode does not exist.
-   */
-  async getEpisodeCredits(
-    episodeId: number,
-    ctx: Context,
-  ): Promise<{ cast: CastCredit[]; crew: CastCredit[] } | null> {
-    const raw = await this.fetchJson<RawEpisode>(
-      `/episodes/${episodeId}?embed[]=guestcast&embed[]=guestcrew`,
+  /** Fetch identity and main credits together so even an empty page identifies its show. */
+  async getShowCredits(showId: number, includeCrew: boolean, ctx: Context) {
+    const raw = await this.fetchJson<RawShow>(
+      `/shows/${showId}?embed[]=cast${includeCrew ? '&embed[]=crew' : ''}`,
       ctx,
-      { operation: 'tvmaze.getEpisodeCredits', notFoundAsNull: true },
+      { operation: 'tvmaze.getShowCredits', notFoundAsNull: true, embeds: showCredits },
     );
     if (!raw) return null;
     return {
-      cast: (raw._embedded?.guestcast ?? []).map(normalizeCastCredit),
-      crew: (raw._embedded?.guestcrew ?? []).map(normalizeGuestCrewCredit),
+      subject: { name: raw.name, url: raw.url },
+      cast: (raw._embedded?.cast ?? []).map(normalizeCastCredit),
+      crew: includeCrew ? (raw._embedded?.crew ?? []).map(normalizeCrewCredit) : undefined,
     };
+  }
+
+  /** Guest credits and the credited episode, without hydrating the parent show. */
+  async getEpisodeCredits(episodeId: number, includeCrew: boolean, ctx: Context) {
+    const raw = await this.fetchJson<RawEpisode>(
+      `/episodes/${episodeId}?embed[]=guestcast${includeCrew ? '&embed[]=guestcrew' : ''}`,
+      ctx,
+      { operation: 'tvmaze.getEpisodeCredits', notFoundAsNull: true, embeds: episodeCredits },
+    );
+    if (!raw) return null;
+    return {
+      subject: {
+        name: raw.name,
+        url: raw.url,
+        season: raw.season,
+        ...linkedShow(raw, new URL(this.baseUrl).origin),
+        ...(typeof raw.number === 'number' ? { number: raw.number } : {}),
+        ...(raw.airdate?.trim() ? { airdate: raw.airdate } : {}),
+      },
+      cast: (raw._embedded?.guestcast ?? []).map(normalizeCastCredit),
+      crew: includeCrew
+        ? (raw._embedded?.guestcrew ?? []).map(normalizeGuestCrewCredit)
+        : undefined,
+    };
+  }
+
+  /** Preserve source episode order separately for cast and crew, including specials. */
+  async getSeasonCredits(seasonId: number, includeCrew: boolean, ctx: Context) {
+    const rows = await this.fetchJson<RawEpisode[]>(
+      `/seasons/${pathId(seasonId, 'season id')}/episodes?embed[]=guestcast${includeCrew ? '&embed[]=guestcrew' : ''}`,
+      ctx,
+      { operation: 'tvmaze.getSeasonCredits', notFoundAsNull: true, embeds: seasonCredits },
+    );
+    if (!rows) return null;
+    const cast: CastCredit[] = [];
+    const crew: CastCredit[] | undefined = includeCrew ? [] : undefined;
+    for (const episode of rows) {
+      const fields = {
+        episode_id: episode.id,
+        episode_name: episode.name,
+        episode_type: episode.type,
+        ...(typeof episode.number === 'number' ? { episode_number: episode.number } : {}),
+        ...(episode.airdate?.trim() ? { airdate: episode.airdate } : {}),
+      };
+      for (const row of episode._embedded?.guestcast ?? [])
+        cast.push({ ...normalizeCastCredit(row), ...fields });
+      if (crew)
+        for (const row of episode._embedded?.guestcrew ?? [])
+          crew.push({ ...normalizeGuestCrewCredit(row), ...fields });
+    }
+    return { cast, crew };
   }
 
   // -------------------------------------------------------------------------
@@ -928,6 +1039,10 @@ export class TvmazeService {
     const embedded = raw._embedded ?? {};
     return {
       show: normalizeShowProfile(raw),
+      akas: (embedded.akas ?? []).map(({ name, country }) => ({
+        name,
+        ...(country?.code ? { country: country.code } : {}),
+      })),
       seasons: (embedded.seasons ?? []).map(normalizeSeason),
       ...(embedded.nextepisode
         ? { next_episode: normalizeEpisode(embedded.nextepisode, timeZone) }
@@ -946,32 +1061,40 @@ export class TvmazeService {
    */
   private async fetchJson<T>(
     path: string,
-    ctx: Context,
+    ctx: RequestContext & { signal: AbortSignal },
     options: RequestOptions,
   ): Promise<T | null> {
+    ctx.signal.throwIfAborted();
     const url = `${this.baseUrl}${path}`;
-    const cached = this.cache.get(url);
+    const cached = options.bulk ? undefined : this.cache.get(url);
     if (cached) return cached.value as T | null;
 
     try {
       const value = await withRetry<T>(
-        ({ signal, remainingMs }) =>
-          this.pacer.run(
-            async (paced) => {
-              const response = await fetchWithTimeout(
-                url,
-                Math.min(this.requestTimeoutMs, remainingMs),
-                ctx,
-                {
-                  signal: paced,
-                  headers: { Accept: 'application/json', 'User-Agent': this.userAgent },
-                  ...(options.notFoundAsNull ? { expectedStatuses: [404] } : {}),
-                },
-              );
-              return (await response.json()) as T;
-            },
+        ({ signal, remainingMs }) => {
+          const request = async (paced: AbortSignal) => {
+            const response = await fetchWithTimeout(
+              url,
+              Math.min(this.requestTimeoutMs, remainingMs),
+              ctx,
+              {
+                signal: paced,
+                headers: { Accept: 'application/json', 'User-Agent': this.userAgent },
+                ...(options.notFoundAsNull ? { expectedStatuses: [404] } : {}),
+              },
+            );
+            const json = await response.json();
+            if (json === null) throw serviceUnavailable('TVmaze returned no data.');
+            return json as T;
+          };
+          // Limit actual index starts, including retries, within the shared IP budget.
+          return this.pacer.run(
+            options.bulk === 'index'
+              ? (paced) => this.indexPacer.run(request, { signal: paced })
+              : request,
             { signal },
-          ),
+          );
+        },
         {
           operation: options.operation,
           context: ctx,
@@ -981,9 +1104,13 @@ export class TvmazeService {
           deadlineMs: this.requestTimeoutMs * 3,
         },
       );
-      this.cache.set(url, value);
+      if (options.embeds && !options.embeds.safeParse(value).success)
+        throw serviceUnavailable('TVmaze returned an unreadable embed.');
+      if (!options.bulk) this.cache.set(url, value);
       return value;
     } catch (error) {
+      ctx.signal.throwIfAborted();
+      if (error instanceof Error && error.name === 'AbortError') throw error;
       return this.classifyFailure(error, options);
     }
   }
@@ -999,28 +1126,23 @@ export class TvmazeService {
       const status = error.data?.status;
       if (status === 404 && options.notFoundAsNull) return null;
       if (status === 422) throw this.upstreamRejection(error);
-      if (
-        options.unavailableReason &&
-        TRANSIENT_CODES.has(error.code) &&
-        error.data?.retryable !== false
-      ) {
-        throw serviceUnavailable(
-          error.message,
-          { reason: options.unavailableReason, retryable: true },
-          { cause: error },
-        );
-      }
-      throw error;
+      if (!TRANSIENT_CODES.has(error.code) || error.data?.retryable === false) throw error;
     }
-
-    if (options.unavailableReason) {
-      throw serviceUnavailable(
-        `TVmaze did not answer: ${error instanceof Error ? error.message : String(error)}`,
-        { reason: options.unavailableReason, retryable: true },
-        { cause: error },
-      );
-    }
-    throw error;
+    const data = error instanceof McpError ? error.data : undefined;
+    const attempts = data?.retryAttempts;
+    const message =
+      typeof attempts === 'number'
+        ? `TVmaze did not return a usable response after ${attempts} attempt${attempts === 1 ? '' : 's'}.`
+        : 'TVmaze did not return a usable response.';
+    throw serviceUnavailable(
+      message,
+      {
+        reason: options.unavailableReason ?? 'source_unavailable',
+        retryable: true,
+        ...(typeof data?.retryAfter === 'number' ? { retryAfter: data.retryAfter } : {}),
+      },
+      { cause: error },
+    );
   }
 
   /**

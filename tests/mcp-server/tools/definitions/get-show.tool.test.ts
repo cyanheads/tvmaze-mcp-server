@@ -6,6 +6,7 @@
  * @module tests/mcp-server/tools/definitions/get-show.tool.test
  */
 
+import { execFileSync } from 'node:child_process';
 import { z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { describe, expect, it } from 'vitest';
@@ -29,7 +30,7 @@ import {
 } from '../../../helpers/tvmaze-tool-harness.js';
 
 const getHttp = installTvmazeToolHarness();
-const EMBED_QS = 'embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons';
+const EMBED_QS = 'embed[]=nextepisode&embed[]=previousepisode&embed[]=seasons&embed[]=akas';
 
 /** Collect every JSON Schema `description` attached to a named property in a tool's output. */
 function fieldDescriptions(tool: { output: z.ZodType }, fieldName: string): string[] {
@@ -47,7 +48,38 @@ function fieldDescriptions(tool: { output: z.ZodType }, fieldName: string): stri
 }
 
 describe('tvmaze_get_show', () => {
-  it('renders literal Markdown names, summary emphasis, links, images, and cursors', () => {
+  it('preserves literal contributor text and closes the plot quote before profile fields', async () => {
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/shows/169?${EMBED_QS}`,
+      respond: Response.json(
+        rawShow({
+          summary:
+            '<p><b>Happy Jack </b>centers on M*A*S*H</p><p>2035. News<br>- [link](url) \\</p>',
+          _embedded: {
+            previousepisode: rawEpisode({ summary: '<i>Episode</i> **stars**<br>### Plot' }),
+          },
+        }),
+      ),
+    });
+    const result = await runToolContract(getShow, { show_id: 169 });
+    const text = (result.content[0] as { text: string }).text;
+    const html = execFileSync(
+      'bun',
+      ['-e', 'console.log(Bun.markdown.html(await Bun.stdin.text()))'],
+      { input: text, encoding: 'utf8' },
+    );
+    expect(html).toContain('Happy Jack centers on M*A*S*H');
+    expect(html).toContain('2035. News<br');
+    expect(html).toContain('- [link](url) \\');
+    expect(html).toContain('Episode **stars**<br');
+    expect(html).toContain('### Plot');
+    expect(html).toContain('</blockquote>\n<p><strong>official_site:');
+    expect(result.structuredContent).toMatchObject({
+      show: { summary: 'Happy Jack centers on M*A*S*H\n\n2035. News\n- [link](url) \\' },
+      previous_episode: { summary: 'Episode **stars**\n### Plot' },
+    });
+  });
+  it('renders literal Markdown names, summaries, links, images, and cursors', () => {
     expect(inline('M*A*S*H [x] \\ <i>')).toBe('M\\*A\\*S\\*H \\[x\\] \\\\ \\<i\\>');
     expect(field('genres', ['M*A*S*H', '[Drama]'])).toBe('**genres:** M\\*A\\*S\\*H, \\[Drama\\]');
     expect(field('url', 'https://example.test/a_b')).toBe(
@@ -59,7 +91,7 @@ describe('tvmaze_get_show', () => {
     expect(field('next_cursor', 'a_b')).toBe('**next_cursor:** a_b');
     expect(summaryLines('**Bold** and *italic*')).toEqual([
       '**summary:**',
-      '> **Bold** and *italic*',
+      '> \\*\\*Bold\\*\\* and \\*italic\\*',
     ]);
   });
   it.each([
@@ -158,6 +190,49 @@ describe('tvmaze_get_show', () => {
     expect(text).toContain('Last One');
   });
 
+  it('returns aliases and attributed season plots from one profile without renumbering', async () => {
+    const url = 'https://www.tvmaze.com/seasons/6690/true-detective-season-2';
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/shows/5?${EMBED_QS}`,
+      respond: Response.json(
+        rawShow({
+          id: 5,
+          _embedded: {
+            akas: [
+              { name: 'A*B', country: null },
+              { name: 'A*B', country: { code: 'RO' } },
+            ],
+            seasons: [
+              rawSeason({ id: 6690, number: 2, url, summary: '<p><i>Case</i> | A*B<br>Clue</p>' }),
+              rawSeason({ number: 5, summary: null }),
+              rawSeason({ number: 6, summary: '<p></p>' }),
+            ],
+            nextepisode: rawEpisode(),
+            previousepisode: rawEpisode({ id: 10 }),
+          },
+        }),
+      ),
+    });
+    const result = await runToolContract(getShow, { show_id: 5, timezone: 'UTC' });
+    expect(getHttp().calls).toHaveLength(1);
+    expect(result.structuredContent).toMatchObject({
+      akas: [{ name: 'A*B' }, { name: 'A*B', country: 'RO' }],
+      seasons: [{ id: 6690, url, summary: 'Case | A*B\nClue' }, { number: 5 }, { number: 6 }],
+      next_episode: { id: 11 },
+      previous_episode: { id: 10 },
+    });
+    expect(result.structuredContent).not.toHaveProperty('akas.0.country');
+    expect(result.structuredContent).not.toHaveProperty('seasons.1.summary');
+    expect(result.structuredContent).not.toHaveProperty('seasons.2.summary');
+    const text = (result.content[0] as { text: string }).text;
+    expect(text).toContain(
+      '- **name:** A\\*B | **country:** Original country\n- **name:** A\\*B | **country:** RO',
+    );
+    expect(text).toContain(`[Open link](<${url}>) | See below |`);
+    expect(text).toContain('### Season 2 (id 6690)\n**summary:**\n> Case \\| A\\*B\\\n> Clue');
+    expect(text.match(/^### Season /gm)).toHaveLength(1);
+  });
+
   it('describes the reported season end date without implying completion', () => {
     const descriptions = fieldDescriptions(getShow, 'end_date');
     expect(descriptions).toEqual([expect.stringContaining('TVmaze')]);
@@ -222,15 +297,15 @@ describe('tvmaze_get_show', () => {
     const text = (result.content[0] as { text: string }).text;
     expect(text).toContain(
       [
-        '| number | name | episode_order | premiere_date | end_date | channel | id | network | web_channel |',
-        '|---|---|---|---|---|---|---|---|---|',
-        '| 1 | Not available | 7 | 2008-01-20 | 2008-03-09 | AMC | 1 | AMC (country: US, timezone: America/New_York) | Not available |',
-        '| 2 | The Return | 7 | 2008-01-20 | 2008-03-09 | Web | 2 | AMC (country: US, timezone: America/New_York) | Web (country: Not available, timezone: Not available) |',
+        '| number | name | episode_order | premiere_date | end_date | channel | id | network | web_channel | url | summary |',
+        '|---|---|---|---|---|---|---|---|---|---|---|',
+        '| 1 | Not available | 7 | 2008-01-20 | 2008-03-09 | AMC | 1 | AMC (country: US, timezone: America/New_York) | Not available | [Open link](<https://www.tvmaze.com/seasons/1/breaking-bad-season-1>) | Not available |',
+        '| 2 | The Return | 7 | 2008-01-20 | 2008-03-09 | Web | 2 | AMC (country: US, timezone: America/New_York) | Web (country: Not available, timezone: Not available) | [Open link](<https://www.tvmaze.com/seasons/1/breaking-bad-season-1>) | Not available |',
       ].join('\n'),
     );
   });
 
-  it('escapes a pipe in a season name or carrier so the row keeps its nine columns', async () => {
+  it('escapes a pipe in a season name or carrier so the row keeps its eleven columns', async () => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/shows/169?${EMBED_QS}`,
       respond: Response.json(
@@ -268,7 +343,7 @@ describe('tvmaze_get_show', () => {
     const cells = (row: string) => row.split(/(?<!\\)(?:\\\\)*\|/).slice(1, -1);
     const rows = text.split('\n').filter((line) => /^\| [23] \|/.test(line));
     expect(rows).toHaveLength(2);
-    for (const row of rows) expect(cells(row)).toHaveLength(9);
+    for (const row of rows) expect(cells(row)).toHaveLength(11);
   });
 
   it('describes local_date on every tool that returns an episode for both time_known cases', () => {
@@ -283,18 +358,21 @@ describe('tvmaze_get_show', () => {
     }
   });
 
-  it('renders an empty-row placeholder with nine columns for a show with no seasons recorded', async () => {
+  it('renders an empty-row placeholder with eleven columns for a show with no seasons recorded', async () => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/shows/169?${EMBED_QS}`,
       respond: Response.json(rawShow({ _embedded: { seasons: [] } })),
     });
 
     const result = await runToolContract(getShow, { show_id: 169 });
-    expect(result.structuredContent).toMatchObject({ seasons: [] });
+    expect(result.structuredContent).toMatchObject({ seasons: [], akas: [] });
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining('No alternate titles recorded.'),
+    });
     const text = (result.content[0] as { text: string }).text;
     const emptyRow = text.split('\n').find((line) => line.startsWith('| Not available |'));
     expect(emptyRow).toBeDefined();
-    expect(emptyRow?.split('|').slice(1, -1)).toHaveLength(9);
+    expect(emptyRow?.split('|').slice(1, -1)).toHaveLength(11);
   });
 
   it('exposes airtime and accepts undated episodes on both surfaces', async () => {
@@ -425,7 +503,7 @@ describe('tvmaze_get_show', () => {
 
     const text = (result.content[0] as { text: string }).text;
     expect(text).toContain('Injected heading');
-    expect(text).toMatch(/^> ### Injected heading$/m);
+    expect(text).toContain('> \\#\\#\\# Injected heading\n');
     expect(text).not.toMatch(/^### Injected heading$/m);
     expect(text).not.toMatch(/^\*\*status:\*\* Cancelled/m);
   });
@@ -458,7 +536,7 @@ describe('tvmaze_get_show', () => {
     expect(result.structuredContent).toMatchObject({
       show: { summary: 'Airs &#1114112; nightly.' },
     });
-    expect((result.content[0] as { text: string }).text).toContain('&#1114112;');
+    expect((result.content[0] as { text: string }).text).toContain('\\&\\#1114112;');
   });
 
   it('keeps a newline in a show name from opening a markdown block of its own', async () => {

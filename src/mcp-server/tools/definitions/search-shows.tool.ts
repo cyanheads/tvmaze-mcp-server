@@ -23,7 +23,7 @@ const SEARCH_RESULT_CAP = 10;
 export const searchShows = tool('tvmaze_search_shows', {
   title: 'TVmaze Search Shows',
   description:
-    'Search television shows by title and return up to 10 matches, each with its network or streaming service, production status, genres, rating, and ids in other catalogs. Matching is fuzzy, so small typos still resolve. The result set is hard-capped at 10 by the source and cannot be paged — narrow the title to reach an eleventh match. To go the other way, from an IMDb or TheTVDB id to a show, use tvmaze_lookup_show.',
+    'Search television shows by title for up to 10 matches with carriers, status, genres, rating and external ids. Fuzzy matches can include alternate titles listed by tvmaze_get_show. Results cannot be paged. Narrow the query or use tvmaze_find_shows for an exact primary title. For IMDb or TheTVDB ids use tvmaze_lookup_show.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
@@ -98,7 +98,7 @@ export const searchShows = tool('tvmaze_search_shows', {
     if (shows.length === SEARCH_RESULT_CAP) {
       ctx.enrich.truncated({ shown: shows.length, cap: SEARCH_RESULT_CAP });
       fragments.push(
-        'The source caps this search at 10 results and offers no pagination. Add words from the title to narrow it, or call tvmaze_lookup_show with an external id for an exact resolve.',
+        'The source caps this search at 10 results and offers no pagination. Add words to narrow the search, call tvmaze_find_shows with an exact primary title, or use tvmaze_lookup_show with an external id.',
       );
     }
     if (fragments.length > 0) ctx.enrich.notice(fragments.join(' '));
@@ -109,9 +109,10 @@ export const searchShows = tool('tvmaze_search_shows', {
   format: (result) => {
     const lines: string[] = [`**${result.shows.length} shows**`];
     for (const show of result.shows) {
+      const years = yearRange(show);
       lines.push(
         '',
-        `### ${inline(`${show.name} (${yearRange(show)})`)}`,
+        `### ${inline(show.name)}${years ? ` (${inline(years)})` : ''}`,
         field('match_score', show.match_score),
         ...showSummaryLines(show),
       );

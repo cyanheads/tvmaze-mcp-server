@@ -31,6 +31,151 @@ const getHttp = installTvmazeToolHarness();
 const WHOLE_RUN_URL = `${TVMAZE_TEST_BASE_URL}/shows/169/episodes?specials=1`;
 
 describe('tvmaze_get_episodes', () => {
+  describe('inclusive programming dates', () => {
+    const range = { show_id: 793, air_date: '2026-12-28', air_date_to: '2027-01-03' };
+    const profileUrl = `${TVMAZE_TEST_BASE_URL}/shows/793?embed[]=seasons`;
+    const listUrl = `${TVMAZE_TEST_BASE_URL}/shows/793/episodes?specials=1`;
+    function guide() {
+      getHttp().route({
+        match: profileUrl,
+        respond: Response.json(
+          rawShow({
+            id: 793,
+            name: 'EastEnders',
+            _embedded: { seasons: [rawSeason({ episodeOrder: 100 })] },
+          }),
+        ),
+      });
+      getHttp().route({
+        match: listUrl,
+        respond: Response.json([
+          rawEpisodeSpecial({ id: 10, airdate: '2026-12-27' }),
+          rawEpisode({
+            id: 3841710,
+            season: 2026,
+            airdate: '2026-12-30',
+            airstamp: '2026-12-31T01:00:00Z',
+          }),
+          rawEpisode({ id: 3841711, season: 2026, airdate: '2026-12-31' }),
+          rawEpisodeSpecial({ id: 11, airdate: '2026-12-31' }),
+          rawEpisode({ id: 3841712, season: 2027, airdate: '2027-01-01' }),
+          rawEpisode({ airdate: null }),
+          rawEpisodeSpecial({ airdate: ' ' }),
+          rawEpisodeSpecial({ id: 12, airdate: '2026-12-31', type: 'insignificant_special' }),
+        ]),
+      });
+    }
+    it('pages across years and counts undated episodes apart from in-range specials', async () => {
+      guide();
+      const first = await runToolContract(getEpisodes, { ...range, limit: 2 });
+      expect(first.structuredContent).toMatchObject({
+        episodes: [{ id: 3841710, local_date: '2026-12-31' }, { id: 3841711 }],
+        totalCount: 3,
+        air_date: range.air_date,
+        air_date_to: range.air_date_to,
+        undated_count: 2,
+        has_more: true,
+      });
+      for (const part of [
+        '2026-12-28',
+        '2027-01-03',
+        '3841710',
+        '2 special(s)',
+        '2 undated',
+        'next_cursor',
+      ]) {
+        expect(JSON.stringify(first.content)).toContain(part);
+      }
+      const page = first.structuredContent as { notice: string; next_cursor: string };
+      expect(page.notice).not.toContain('ordered');
+      const second = await runToolContract(getEpisodes, { ...range, cursor: page.next_cursor });
+      expect(second.structuredContent).toMatchObject({
+        episodes: [{ id: 3841712 }],
+        totalCount: 3,
+        has_more: false,
+      });
+      expect(JSON.stringify(second.content)).toContain('3841712');
+    });
+    it('includes both endpoints and merges insignificant specials after same-day rows', async () => {
+      guide();
+      const result = await runToolContract(getEpisodes, {
+        ...range,
+        air_date: '2026-12-31',
+        air_date_to: '2026-12-31',
+        include_specials: true,
+        timezone: 'America/Los_Angeles',
+      });
+      expect(result.structuredContent).toMatchObject({
+        episodes: [{ id: 3841711 }, { id: 11 }, { id: 12 }],
+        totalCount: 3,
+        undated_count: 2,
+      });
+      expect((result.structuredContent as { notice: string }).notice).not.toContain('special(s)');
+      expect(JSON.stringify(result.content)).toMatch(/3841711.*id:\*\* 11.*id:\*\* 12/);
+    });
+    it('explains an empty range without claiming a show has no episodes', async () => {
+      guide();
+      const result = await runToolContract(getEpisodes, { ...range, air_date_to: '2026-12-29' });
+      expect(result.structuredContent).toMatchObject({
+        episodes: [],
+        totalCount: 0,
+        notice: expect.stringContaining('2026-12-28 through 2026-12-29'),
+      });
+      expect(JSON.stringify(result.content)).toContain('2 undated');
+    });
+    it('excludes impossible programming dates even inside the string bounds', async () => {
+      getHttp().route({ match: profileUrl, respond: Response.json(rawShow()) });
+      getHttp().route({
+        match: listUrl,
+        respond: Response.json([rawEpisode({ airdate: '2026-12-32' })]),
+      });
+      const result = await runToolContract(getEpisodes, range);
+      expect(result.structuredContent).toMatchObject({ episodes: [], undated_count: 1 });
+      expect(JSON.stringify(result.content)).toContain('1 undated');
+    });
+    it('keeps a blank range end on the single-day route', async () => {
+      getHttp().route({ match: profileUrl, respond: Response.json(rawShow()) });
+      getHttp().route({
+        match: `${TVMAZE_TEST_BASE_URL}/shows/793/episodesbydate?date=2026-12-28`,
+        respond: new Response(null, { status: 404 }),
+      });
+      const result = await runToolContract(getEpisodes, {
+        ...range,
+        air_date_to: '',
+        timezone: '',
+      });
+      expect(result.structuredContent).toMatchObject({
+        episodes: [],
+        air_date: range.air_date,
+        timezone: 'UTC',
+      });
+      expect(result.structuredContent).not.toHaveProperty('air_date_to');
+      expect(JSON.stringify(result.content)).not.toContain('undated_count');
+    });
+    it.each([
+      { air_date: '' },
+      { season: 1 },
+      { air_date: '2026-02-29' },
+      { air_date_to: '2027-02-29' },
+      { air_date_to: '2026-12-27' },
+    ])('rejects %o before fetching', async (changes) => {
+      const result = await runToolContract(getEpisodes, { ...range, ...changes });
+      expect(result.isError).toBe(true);
+      expect(getHttp().calls).toHaveLength(0);
+    });
+    it.each([true, false])('distinguishes missing lists with known show %s', async (known) => {
+      const missing = () => new Response(null, { status: 404 });
+      getHttp().route({ match: profileUrl, respond: known ? Response.json(rawShow()) : missing() });
+      getHttp().route({ match: listUrl, respond: missing() });
+      const result = await runToolContract(getEpisodes, range);
+      const reason = known ? 'episode_list_unavailable' : 'show_not_found';
+      expect(errorEnvelope(result.structuredContent).error?.data).toMatchObject({
+        reason,
+        ...(known ? { retryable: true } : {}),
+      });
+      expect(JSON.stringify(result.content)).toContain(reason);
+    });
+  });
   it('lists one season, excluding specials by default and noting how many were dropped', async () => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/shows/169?embed[]=seasons`,
@@ -953,7 +1098,7 @@ describe('tvmaze_get_episodes', () => {
             "rating": 9.3,
             "runtime_minutes": 60,
             "status": "Ended",
-            "summary": "**Breaking Bad** follows protagonist Walter White.
+            "summary": "Breaking Bad follows protagonist Walter White.
 
         A high school chemistry teacher.",
             "type": "Scripted",
@@ -979,7 +1124,7 @@ describe('tvmaze_get_episodes', () => {
         **externals:** imdb tt0903747 · thetvdb 81189 · tvrage 18164
         **image_url:** ![Image](<https://static.tvmaze.com/uploads/images/original_untouched/0/2400.jpg>)
         **summary:**
-        > **Breaking Bad** follows protagonist Walter White.
+        > Breaking Bad follows protagonist Walter White.
         > 
         > A high school chemistry teacher.
 
@@ -1089,7 +1234,7 @@ describe('tvmaze_get_episodes', () => {
             "rating": 9.3,
             "runtime_minutes": 60,
             "status": "Ended",
-            "summary": "**Breaking Bad** follows protagonist Walter White.
+            "summary": "Breaking Bad follows protagonist Walter White.
 
         A high school chemistry teacher.",
             "type": "Scripted",
@@ -1115,7 +1260,7 @@ describe('tvmaze_get_episodes', () => {
         **externals:** imdb tt0903747 · thetvdb 81189 · tvrage 18164
         **image_url:** ![Image](<https://static.tvmaze.com/uploads/images/original_untouched/0/2400.jpg>)
         **summary:**
-        > **Breaking Bad** follows protagonist Walter White.
+        > Breaking Bad follows protagonist Walter White.
         > 
         > A high school chemistry teacher.
 

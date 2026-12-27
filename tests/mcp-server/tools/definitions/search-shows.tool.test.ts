@@ -19,6 +19,33 @@ import {
 const getHttp = installTvmazeToolHarness();
 
 describe('tvmaze_search_shows', () => {
+  it.each([
+    ['Ended', '2010-11-15', '2012-09-04', ' (2010–2012)'],
+    ['Running', '2022-01-01', null, ' (2022–present)'],
+    ['Ended', null, null, ''],
+    ['In Development', null, null, ''],
+    ['Running', null, '2025-01-01', ''],
+    ['Ended', '2022-01-01', null, ' (2022)'],
+    ['In Development', '2022-01-01', null, ' (2022)'],
+    ['To Be Determined', '2022-01-01', null, ' (2022)'],
+    [null, '2022-01-01', null, ' (2022)'],
+  ] as const)(
+    'heads %s, %s to %s with supported dates only',
+    async (status, premiered, ended, suffix) => {
+      getHttp().route({
+        match: `${TVMAZE_TEST_BASE_URL}/search/shows?q=test`,
+        respond: Response.json([
+          rawSearchHit({ show: rawShow({ name: 'A*B', status, premiered, ended }) }),
+        ]),
+      });
+      const result = await runToolContract(searchShows, { query: 'test' });
+      expect(result.structuredContent).toMatchObject({ shows: [{ name: 'A*B' }] });
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining(`### A\\*B${suffix}\n`),
+      });
+    },
+  );
+
   it('returns matches with structuredContent and rendered content in parity', async () => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/search/shows?q=breaking`,
@@ -80,6 +107,17 @@ describe('tvmaze_search_shows', () => {
       cap: 10,
       notice: expect.stringContaining('caps this search at 10 results'),
     });
+    for (const guidance of [
+      'narrow',
+      'tvmaze_lookup_show',
+      'tvmaze_find_shows',
+      'exact primary title',
+    ]) {
+      expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining(guidance) });
+      expect(
+        result.content.some((block) => block.type === 'text' && block.text.includes(guidance)),
+      ).toBe(true);
+    }
   });
 
   it('rejects an empty query at the schema boundary with InvalidParams', async () => {

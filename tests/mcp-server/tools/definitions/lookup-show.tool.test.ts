@@ -34,7 +34,10 @@ describe('tvmaze_lookup_show', () => {
     const result = await runToolContract(lookupShow, { source: 'imdb', external_id: '0000001' });
     expect(result.structuredContent).toMatchObject({ external_id: 'tt0000001' });
   });
-  it('bounds new normalization and literal rendering across a 64-fold input span', () => {
+  // Keep the budget in thread CPU time. Descheduling the worker does not consume it.
+  it('bounds new normalization and literal rendering across a 64-fold input span', {
+    timeout: 0,
+  }, () => {
     const measure = (length: number) => {
       const digits = '0'.repeat(length);
       const text = '*'.repeat(length);
@@ -51,12 +54,12 @@ describe('tvmaze_lookup_show', () => {
       return cpu.user + cpu.system;
     };
     measure(5_000);
-    const small = measure(5_000);
-    measure(20_000);
-    measure(80_000);
-    const large = measure(320_000);
-    expect(large / Math.max(small, 1)).toBeLessThan(256);
-    expect(large).toBeLessThan(2_000_000);
+    for (let size = 10_000; size <= 320_000; size *= 2) {
+      const small = measure(5_000);
+      const large = measure(size);
+      expect(large / Math.max(small, 1)).toBeLessThan(256);
+      expect(large).toBeLessThan(2_000_000);
+    }
   });
   it('rejects whitespace-only titles before fetching', async () => {
     getHttp().route({
@@ -78,6 +81,13 @@ describe('tvmaze_lookup_show', () => {
     '0903747',
     ' tt0903747 ',
     'https://www.imdb.com/title/tt0903747/?ref=x#top',
+    'https://www.imdb.com:445/old/../title/tt0903747/?ref=a/b#top',
+    'm.imdb.com/pt-BR/title/TT0903747?ref=a/../b#top',
+    'https://m.imdb.com/title/tt0903747/',
+    ' www.imdb.com/fr-ca/title/TT0903747/?ref=share#top ',
+    'HTTP://IMDB.COM/de/title/TT0903747',
+    'm.imdb.com/es-ES/title/tt0903747/',
+    'imdb.com/title/tt0903747',
   ])('normalizes IMDb input %s', async (external_id) => {
     getHttp().route({
       match: `${TVMAZE_TEST_BASE_URL}/lookup/shows?imdb=tt0903747`,
@@ -92,8 +102,22 @@ describe('tvmaze_lookup_show', () => {
     'https://imdb.com@evil.test/title/tt0903747',
     'https://user@imdb.com/title/tt0903747',
     'https://imdb.com/title/tt0903747/extra',
+    'imdb.com/more/../title/tt0903747',
+    'm.imdb.com/pt-BR/more/%2e%2E/title/tt0903747',
+    'www.imdb.com/title/tt0903747/extra/..',
+    'https://m.imdb.com:9900/title/tt0903747',
+    'https://m.imdb.com/x/../title/tt0903747',
+    'https://www.imdb.com/de/x/../title/tt0903747',
+    'https://m.imdb.com/de/title/tt0903747/episodes',
+    'https://user@m.imdb.com/de/title/tt0903747',
+    'm.imdb.com.example.org/title/tt0903747',
+    'http://m.imdb.com/de/at/title/tt0903747',
+    'm.imdb.com/english/title/tt0903747',
+    'https://m.imdb.com/fr-ca/title/tt123456',
+    'ftp://imdb.com/title/tt0903747',
     'tt123456',
   ])('rejects invalid IMDb input %s without fetching', async (external_id) => {
+    getHttp().route({ match: /.*/, respond: Response.json(rawShow()) });
     const result = await runToolContract(lookupShow, { source: 'imdb', external_id });
     expect(result.isError).toBe(true);
     expect(getHttp().calls).toHaveLength(0);
@@ -116,6 +140,21 @@ describe('tvmaze_lookup_show', () => {
     expect(text).toContain('# Breaking Bad');
     expect(text).toContain('**found:** true');
   });
+
+  it.each(['thetvdb', 'tvrage'] as const)(
+    'trims a padded %s id before fetching',
+    async (source) => {
+      getHttp().route({
+        match: `${TVMAZE_TEST_BASE_URL}/lookup/shows?${source}=81189`,
+        respond: Response.json(rawShow()),
+      });
+      const result = await runToolContract(lookupShow, { source, external_id: ' 81189 ' });
+      expect(result.structuredContent).toMatchObject({ found: true, source, external_id: '81189' });
+      expect(result.content[0]).toMatchObject({
+        text: expect.stringContaining('**external_id:** 81189'),
+      });
+    },
+  );
 
   it('resolves a TheTVDB id to a show', async () => {
     getHttp().route({

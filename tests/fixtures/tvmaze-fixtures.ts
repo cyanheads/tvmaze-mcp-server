@@ -154,6 +154,7 @@ export function rawSeason(overrides: Partial<RawSeason> = {}): RawSeason {
     episodeOrder: 7,
     premiereDate: '2008-01-20',
     endDate: '2008-03-09',
+    summary: null,
     network: {
       id: 20,
       name: 'AMC',

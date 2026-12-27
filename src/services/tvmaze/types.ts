@@ -62,7 +62,7 @@ export interface RawCharacter {
   url: string;
 }
 
-/** A cast row — `/shows/{id}/cast` and `/episodes/{id}/guestcast` share this shape. */
+/** Show cast and episode guest cast share a row shape. */
 export interface RawCastCredit {
   character?: RawCharacter | null;
   person: RawPerson;
@@ -94,6 +94,7 @@ export interface RawSeason {
   network?: RawChannel | null;
   number: number;
   premiereDate?: string | null;
+  summary?: string | null;
   url: string;
   webChannel?: RawChannel | null;
 }
@@ -101,6 +102,9 @@ export interface RawSeason {
 /** A show record. `_embedded` holds only the embeds that resolved. */
 export interface RawShow {
   _embedded?: {
+    cast?: RawCastCredit[];
+    crew?: RawCrewCredit[];
+    akas?: { name: string; country: RawCountry | null }[];
     nextepisode?: RawEpisode;
     previousepisode?: RawEpisode;
     seasons?: RawSeason[];
@@ -241,14 +245,21 @@ export interface Season extends Carriers {
   name?: string;
   number: number;
   premiere_date?: string;
+  summary?: string;
+  url: string;
 }
 
 /** One person credited on a show or episode. Crew rows leave the character fields absent. */
 export interface CastCredit {
+  airdate?: string;
   as_self?: boolean;
   character_name?: string;
   character_url?: string;
   credit_type?: string;
+  episode_id?: number;
+  episode_name?: string;
+  episode_number?: number;
+  episode_type?: string;
   person_id: number;
   person_image_url?: string;
   person_name: string;
@@ -258,6 +269,7 @@ export interface CastCredit {
 
 /** A show profile with the embeds `/shows/{id}` was asked for. */
 export interface ShowDetail {
+  akas: { name: string; country?: string }[];
   next_episode?: Episode;
   previous_episode?: Episode;
   seasons: Season[];

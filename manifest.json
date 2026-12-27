@@ -19,6 +19,7 @@
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
         "NODE_ENV": "production",
+        "TVMAZE_MIRROR_DIR": "${user_config.TVMAZE_MIRROR_DIR}",
         "TVMAZE_BASE_URL": "${user_config.TVMAZE_BASE_URL}",
         "TVMAZE_USER_AGENT": "${user_config.TVMAZE_USER_AGENT}",
         "TVMAZE_DEFAULT_TIMEZONE": "${user_config.TVMAZE_DEFAULT_TIMEZONE}",
@@ -37,6 +38,13 @@
   "tools_generated": true,
   "prompts_generated": true,
   "user_config": {
+    "TVMAZE_MIRROR_DIR": {
+      "title": "Show index directory",
+      "description": "Writable directory for the persistent show index. Defaults to ~/.cache/tvmaze-mcp-server.",
+      "type": "string",
+      "required": false,
+      "default": ""
+    },
     "TVMAZE_BASE_URL": {
       "title": "TVmaze Base URL",
       "description": "TVmaze API base URL. Override to point at an enterprise endpoint.",

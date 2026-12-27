@@ -16,6 +16,14 @@ function normalizeImdb(value: unknown): unknown {
   const trimmed = value.trim();
   if (/^\d+$/.test(trimmed)) return `tt${trimmed}`;
   if (/^tt\d+$/i.test(trimmed)) return trimmed.toLowerCase();
+  // Match the submitted path before a URL parser can collapse extra segments.
+  const link =
+    /^(?:https?:\/\/)?(?:(?:www|m)\.)?imdb\.com\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?title\/(tt\d+)\/?(?=[?#]|$)/i.exec(
+      trimmed,
+    );
+  if (link?.[1]) return link[1].toLowerCase();
+
+  // Absolute desktop links already support browser URL resolution.
   const url = URL.parse(trimmed);
   if (
     !url ||
@@ -62,7 +70,12 @@ export const lookupShow = tool('tvmaze_lookup_show', {
     }),
     z.object({
       source: z.literal('thetvdb').describe('Look up by TheTVDB series id.'),
-      external_id: z.string().regex(/^\d+$/).describe('TheTVDB series id as digits, e.g. "81189".'),
+      // Repairing a mixed-case discriminator uses the framework's one repair pass.
+      external_id: z
+        .string()
+        .trim()
+        .regex(/^\d+$/)
+        .describe('TheTVDB series id as digits, e.g. "81189".'),
     }),
     z.object({
       source: z
@@ -70,7 +83,7 @@ export const lookupShow = tool('tvmaze_lookup_show', {
         .describe(
           'Look up by TVRage show id. TVRage is defunct; these ids appear only in older records.',
         ),
-      external_id: z.string().regex(/^\d+$/).describe('TVRage show id as digits.'),
+      external_id: z.string().trim().regex(/^\d+$/).describe('TVRage show id as digits.'),
     }),
   ]),
 

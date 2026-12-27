@@ -1,15 +1,15 @@
 /**
  * @fileoverview tvmaze_get_episodes — a show's episode guide: one season, one
- * air date, or the whole run paged, with specials filtered locally and counted
+ * air date, a date range or the whole run paged, with specials filtered locally and counted
  * on every arm.
  * @module mcp-server/tools/definitions/get-episodes.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-
-import { getTvmazeService } from '@/services/tvmaze/tvmaze-service.js';
-import type { Episode as EpisodeShape, Season as SeasonShape } from '@/services/tvmaze/types.js';
+import { getTvmazeService, normalizeEpisode } from '@/services/tvmaze/tvmaze-service.js';
+import type { Episode as EpisodeShape } from '@/services/tvmaze/types.js';
+import { describeSeasons } from './describe-seasons.js';
 import { DEFAULT_PAGE_SIZE, enrichPage, pageOf } from './paging.js';
 import {
   Episode,
@@ -20,16 +20,9 @@ import {
   ShowSummary,
   showSummaryLines,
 } from './shared-schemas.js';
+import { sourceUnavailable } from './source-unavailable.js';
 
-/** `1-8` for a contiguous run, `1, 3, 7` otherwise, `none` for a show with no seasons. */
-function describeSeasons(seasons: SeasonShape[]): string {
-  if (seasons.length === 0) return 'none';
-  const numbers = seasons.map((season) => season.number).sort((a, b) => a - b);
-  const first = numbers.at(0) ?? 0;
-  const last = numbers.at(-1) ?? 0;
-  const contiguous = numbers.length === last - first + 1;
-  return contiguous && numbers.length > 1 ? `${first}-${last}` : numbers.join(', ');
-}
+const calendarDate = z.iso.date();
 
 /**
  * TVmaze can return insignificant specials in a separate tail. Merge only
@@ -65,10 +58,11 @@ function mergeSpecials(all: EpisodeShape[]): EpisodeShape[] {
 export const getEpisodes = tool('tvmaze_get_episodes', {
   title: 'TVmaze Get Episodes',
   description:
-    'List a show’s episodes with air times, runtimes, and synopses. Pass a season number to list one season, which is the cheaper path and the usual one; pass air_date to list the episodes dated to one day, the direct path to a single night of a daily show; omit both to walk the whole run, which is paged because a long-running series returns hundreds of episodes. Specials are excluded unless include_specials is set, and the number left out is reported.',
+    'List episodes with air times, runtimes and synopses. Pass season for a cheaper single-season lookup or air_date for one programming day. Add air_date_to for an inclusive range across seasons, or omit all three for the whole run. Ranges and whole runs fetch the full episode list before paging. Specials are excluded and counted unless include_specials is set.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   errors: [
+    sourceUnavailable,
     {
       reason: 'show_not_found',
       code: JsonRpcErrorCode.NotFound,
@@ -131,7 +125,12 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
         .regex(/^\d{4}-\d{2}-\d{2}$/)
         .optional()
         .describe(
-          'Date to list, ISO 8601 (YYYY-MM-DD): the episodes the source dates to that day. It matches the source’s airdate, the broadcaster’s own programming day, so on a late-night slot it can differ by a day from the local_date an episode reports. Cannot be combined with season.',
+          'Single date or inclusive start (YYYY-MM-DD). Matches the broadcaster’s programming day (airdate), which can differ from local_date on a late-night slot. Cannot be combined with season.',
+        ),
+      air_date_to: calendarDate
+        .optional()
+        .describe(
+          'Inclusive last programming day (YYYY-MM-DD). Requires air_date and excludes season. For viewer dates, start with adjacent programming days and check local_date on timed episodes. Widen as needed.',
         ),
       include_specials: z
         .boolean()
@@ -163,25 +162,48 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
     })
     .refine((input) => input.season === undefined || input.air_date === undefined, {
       message:
-        'season and air_date cannot be combined — pass season to list a season, or air_date to list one day.',
+        'season and air_date cannot be combined. Pass season or a programming date selection.',
       path: ['air_date'],
-    }),
+    })
+    .refine(
+      ({ air_date, air_date_to }) =>
+        air_date_to === undefined ||
+        (air_date !== undefined &&
+          calendarDate.safeParse(air_date).success &&
+          air_date <= air_date_to),
+      {
+        message: 'air_date_to requires a valid air_date on or before air_date_to.',
+        path: ['air_date_to'],
+      },
+    ),
 
   output: z.object({
     episodes: z
       .array(Episode.describe('One episode of this show.'))
       .describe(
-        'TVmaze airing order. For a season or the whole run, insignificant specials follow same-day episodes by airdate, with undated insignificant specials last. Other episodes keep source order.',
+        'TVmaze airing order. For a range, season or the whole run, insignificant specials follow same-day episodes by airdate, with undated insignificant specials last. Other episodes keep source order.',
       ),
     show: ShowSummary.describe('The show the episodes belong to.'),
     season: z
       .number()
       .optional()
-      .describe('Season number listed. Absent when the whole run or one air date was listed.'),
+      .describe('Season number listed. Present only for a season lookup.'),
     air_date: z
       .string()
       .optional()
-      .describe('Air date listed, YYYY-MM-DD. Absent unless air_date was given.'),
+      .describe(
+        'Single programming date or inclusive start, YYYY-MM-DD. Absent unless air_date was given.',
+      ),
+    air_date_to: z
+      .string()
+      .optional()
+      .describe('Inclusive end date, YYYY-MM-DD. Present only for a range.'),
+    undated_count: z
+      .number()
+      .optional()
+      .describe(
+        'Episodes across the whole run excluded from a range because they lack a usable programming date. Includes specials.',
+      ),
     timezone: z.string().describe('IANA timezone the air times were rendered in.'),
     next_cursor: z
       .string()
@@ -202,7 +224,7 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
       .string()
       .optional()
       .describe(
-        'Combined guidance for paging, clamped limits, empty listings, omitted specials and seasons with fewer listed regular episodes than ordered. Absent otherwise.',
+        'Combined guidance for paging, clamped limits, empty listings, undated rows, omitted specials and seasons with fewer listed regular episodes than ordered. Absent otherwise.',
       ),
   },
 
@@ -212,15 +234,31 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
     const service = getTvmazeService();
     const timezone = service.resolveTimezone(input.timezone);
 
-    // The season arm needs the profile first, to map the season number onto
-    // the season id its route takes; the other two arms fetch alongside it.
+    const singleDate = input.air_date_to === undefined ? input.air_date : undefined;
+    let undated = 0;
+    // Filter long runs before time conversion. The season path needs the profile first.
+    async function listEpisodes() {
+      if (singleDate !== undefined)
+        return service.getEpisodesByDate(input.show_id, singleDate, timezone, ctx);
+      if (input.season !== undefined) return null;
+      const { air_date: start, air_date_to: end } = input;
+      if (!start || !end) return service.getShowEpisodes(input.show_id, timezone, ctx);
+      const rows = await service.getShowEpisodeList(input.show_id, ctx);
+      if (!rows) return null;
+      const selected: EpisodeShape[] = [];
+      for (const row of rows) {
+        const date = typeof row.airdate === 'string' ? row.airdate.trim() : undefined;
+        if (!date || !calendarDate.safeParse(date).success) {
+          undated++;
+          continue;
+        }
+        if (date >= start && date <= end) selected.push(normalizeEpisode(row, timezone));
+      }
+      return selected;
+    }
     const [profile, listed] = await Promise.all([
       service.getShowWithSeasons(input.show_id, ctx),
-      input.air_date !== undefined
-        ? service.getEpisodesByDate(input.show_id, input.air_date, timezone, ctx)
-        : input.season === undefined
-          ? service.getShowEpisodes(input.show_id, timezone, ctx)
-          : null,
+      listEpisodes(),
     ]);
     // The date route answers the same 404 for a missing show as for an empty
     // date, so the profile is what decides whether the show exists.
@@ -246,7 +284,7 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
       all = await service.getSeasonEpisodes(season.id, timezone, ctx);
     }
     if (all === null) {
-      if (input.air_date === undefined) {
+      if (singleDate === undefined) {
         const scope = input.season === undefined ? '' : `, season ${input.season}`;
         throw ctx.fail(
           'episode_list_unavailable',
@@ -259,17 +297,26 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
     // Every route this tool reads returns specials, so one local filter keeps
     // one contract across the arms and always knows how many it dropped.
     const matching = input.include_specials
-      ? input.air_date === undefined
+      ? singleDate === undefined
         ? mergeSpecials(all)
         : all
       : all.filter((episode) => episode.type === 'regular');
     const omitted = all.length - matching.length;
 
     const fragments: string[] = [];
+    const dates = input.air_date_to
+      ? `${input.air_date} through ${input.air_date_to}`
+      : input.air_date;
+    if (undated)
+      fragments.push(
+        `${undated} undated episode(s) across the whole run could not be placed in this range.`,
+      );
     if (input.air_date !== undefined) {
       if (all.length === 0) {
         fragments.push(
-          `No episode of ${show.name} is dated ${input.air_date}. air_date matches the source’s airdate, the broadcaster’s programming day, which can differ by a day from local_date on a late-night slot. Call again with season in place of air_date to see that season’s dates.`,
+          input.air_date_to
+            ? `No episode of ${show.name} is dated ${dates}. Try a wider programming date range.`
+            : `No episode of ${show.name} is dated ${input.air_date}. air_date matches the source’s airdate, the broadcaster’s programming day, which can differ by a day from local_date on a late-night slot. Call again with season in place of air_date to see that season’s dates.`,
         );
       }
     } else if (input.season === undefined) {
@@ -286,7 +333,7 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
     if (omitted > 0) {
       const scope =
         input.air_date !== undefined
-          ? `dated ${input.air_date}`
+          ? `dated ${dates}`
           : input.season === undefined
             ? 'across the whole run'
             : 'in this season';
@@ -311,6 +358,7 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
       showId: input.show_id,
       season: input.season,
       airDate: input.air_date,
+      airDateTo: input.air_date_to,
       matching: matching.length,
       omittedSpecials: omitted,
       returned: page.items.length,
@@ -323,6 +371,9 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
       show,
       ...(input.season === undefined ? {} : { season: input.season }),
       ...(input.air_date === undefined ? {} : { air_date: input.air_date }),
+      ...(input.air_date_to === undefined
+        ? {}
+        : { air_date_to: input.air_date_to, undated_count: undated }),
       timezone,
       ...(page.nextCursor ? { next_cursor: page.nextCursor } : {}),
       has_more: page.nextCursor !== undefined,
@@ -332,13 +383,18 @@ export const getEpisodes = tool('tvmaze_get_episodes', {
   format: (result) => {
     const scope =
       result.air_date !== undefined
-        ? `air date ${result.air_date}`
+        ? result.air_date_to
+          ? `air dates ${result.air_date} through ${result.air_date_to}`
+          : `air date ${result.air_date}`
         : result.season === undefined
           ? 'all episodes'
           : `Season ${result.season}`;
     const echo = [
       field('season', result.season),
       ...(result.air_date === undefined ? [] : [field('air_date', result.air_date)]),
+      ...(result.air_date_to === undefined
+        ? []
+        : [field('air_date_to', result.air_date_to), field('undated_count', result.undated_count)]),
       field('timezone', result.timezone),
     ];
     const lines: string[] = [

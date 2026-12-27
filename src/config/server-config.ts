@@ -5,6 +5,8 @@
  * @module config/server-config
  */
 
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { z } from '@cyanheads/mcp-ts-core';
 import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
 
@@ -36,6 +38,12 @@ const ServerConfigSchema = z.object({
     .describe(
       'ISO 3166-1 alpha-2 country used for tvmaze_get_schedule scopes "linear" and "all" when `country` is omitted.',
     ),
+  mirrorDir: z
+    .string()
+    .trim()
+    .min(1)
+    .default(join(homedir(), '.cache', 'tvmaze-mcp-server'))
+    .describe('Writable directory for the persistent show index.'),
   cacheTtlS: z.coerce
     .number()
     .int()
@@ -69,6 +77,7 @@ export function getServerConfig(): ServerConfig {
     userAgent: 'TVMAZE_USER_AGENT',
     defaultTimezone: 'TVMAZE_DEFAULT_TIMEZONE',
     defaultCountry: 'TVMAZE_DEFAULT_COUNTRY',
+    mirrorDir: 'TVMAZE_MIRROR_DIR',
     cacheTtlS: 'TVMAZE_CACHE_TTL_S',
     maxConcurrency: 'TVMAZE_MAX_CONCURRENCY',
     requestTimeoutMs: 'TVMAZE_REQUEST_TIMEOUT_MS',

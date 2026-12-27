@@ -32,6 +32,126 @@ const textOf = (result: { content: unknown[] }) =>
   result.content.map((block) => (block as { text: string }).text).join('\n');
 
 describe('tvmaze_get_person', () => {
+  function routeCrew() {
+    getHttp().route({ match: `${BASE}/people/1`, respond: () => Response.json(person) });
+    getHttp().route({
+      match: `${BASE}/people/1/crewcredits?embed[]=show`,
+      respond: () =>
+        Response.json(
+          ['2001-01-01', null, '2020-01-01', '2020-01-01', null].map((premiered, i) => ({
+            type: `Role ${i}`,
+            _embedded: { show: rawShow({ premiered }) },
+          })),
+        ),
+    });
+  }
+
+  it('preserves source order for duplicate show credits with sparse dates', async () => {
+    routeCrew();
+    const result = await runToolContract(getPerson, {
+      person_id: 1,
+      credit_kind: 'crew',
+      show_id: 169,
+      limit: 2,
+    });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 5,
+      credits: [{ credit_type: 'Role 0' }, { credit_type: 'Role 1' }],
+    });
+    expect(textOf(result)).toContain('Showing credits 1');
+  });
+
+  it('explains series-level crew coverage even on past-end pages', async () => {
+    routeCrew();
+    for (const offset of [0, 10]) {
+      const result = await runToolContract(getPerson, {
+        person_id: 1,
+        credit_kind: 'crew',
+        limit: 1,
+        cursor: encodeCursor({ offset, limit: 1 }),
+      });
+      expect(result.structuredContent).toMatchObject({
+        notice: expect.stringContaining('series-level'),
+      });
+      expect(textOf(result)).toContain('tvmaze_get_cast');
+      expect(textOf(result)).toContain('include_crew');
+    }
+  });
+
+  it('orders filtered crew stably across pages with undated rows last', async () => {
+    routeCrew();
+    const input = {
+      person_id: 1,
+      query: ' ',
+      credit_kind: 'crew',
+      show_id: 169,
+      order: 'newest',
+    } as const;
+    const first = await runToolContract(getPerson, { ...input, limit: 1 });
+    expect(first.structuredContent).toMatchObject({
+      totalCount: 5,
+      credits: [{ credit_type: 'Role 2' }],
+    });
+    const next = await runToolContract(getPerson, {
+      ...input,
+      limit: 500,
+      cursor: (first.structuredContent as { next_cursor: string }).next_cursor,
+    });
+    expect(next.structuredContent).toMatchObject({
+      credits: [3, 0, 1, 4].map((i) => ({ credit_type: `Role ${i}` })),
+      shown: 4,
+      cap: 250,
+    });
+    expect(textOf(next).match(/Role \d/g)).toEqual(['Role 3', 'Role 0', 'Role 1', 'Role 4']);
+    const original = await runToolContract(getPerson, { ...input, order: 'source', limit: 1 });
+    expect(original.structuredContent).toMatchObject({ credits: [{ credit_type: 'Role 0' }] });
+    expect(getHttp().calls).toHaveLength(6);
+  });
+  it.each(['cast', 'guest'] as const)(
+    'orders %s by the relevant source date after filtering',
+    async (kind) => {
+      getHttp().route({ match: `${BASE}/people/1`, respond: () => Response.json(person) });
+      const guest = kind === 'guest';
+      const path = guest
+        ? 'guestcastcredits?embed[]=episode&embed[]=character'
+        : 'castcredits?embed[]=show&embed[]=character';
+      getHttp().route({
+        match: `${BASE}/people/1/${path}`,
+        respond: () =>
+          Response.json(
+            ['2001-01-01', '2021-01-01', '2022-01-01'].map((date, i) => {
+              const id = i === 2 ? 17 : 169;
+              const ref = guest
+                ? {
+                    episode: rawEpisode({
+                      airdate: date,
+                      _links: { show: { href: `${BASE}/shows/${id}` } },
+                    }),
+                  }
+                : { show: rawShow({ id, premiered: date }) };
+              return { _embedded: { ...ref, character: { ...character, name: `Character ${i}` } } };
+            }),
+          ),
+      });
+      const result = await runToolContract(getPerson, {
+        person_id: 1,
+        credit_kind: kind,
+        show_id: 169,
+        order: 'newest',
+        limit: 1,
+      });
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 2,
+        credits: [{ character_name: 'Character 1' }],
+      });
+      expect(textOf(result)).toContain('Character 1');
+    },
+  );
+  it.each(['source', 'newest'] as const)('rejects order %s in search mode', async (order) => {
+    expect((await runToolContract(getPerson, { query: 'Mike', order })).isError).toBe(true);
+    expect(getHttp().calls).toHaveLength(0);
+  });
+
   it('keeps guest link parsing bounded across 64 times the input length', async () => {
     let href = '';
     getHttp().route({
@@ -765,7 +885,14 @@ describe('tvmaze_get_person', () => {
           totalCount: 3,
           has_more: false,
         });
-        expect(past.structuredContent).not.toHaveProperty('notice');
+        if (kind === 'crew') {
+          expect(past.structuredContent).toHaveProperty(
+            'notice',
+            'Crew credits are series-level. For episode directors and writers, call tvmaze_get_cast with scope "episode" or "season" and include_crew: true.',
+          );
+        } else {
+          expect(past.structuredContent).not.toHaveProperty('notice');
+        }
       },
     );
 
@@ -846,6 +973,8 @@ describe('tvmaze_get_person', () => {
       expect(notice).toContain('credit_kind');
       expect(notice).toContain('exceeds the cap 250');
       expect(notice).not.toMatch(/omit show_id|remove show_id/i);
+      expect(notice).toContain('no series-level crew credits recorded');
+      expect(textOf(result)).toContain('series-level');
       expect(textOf(result)).toContain('999999');
       expect(textOf(result)).not.toMatch(/omit show_id|remove show_id/i);
     });

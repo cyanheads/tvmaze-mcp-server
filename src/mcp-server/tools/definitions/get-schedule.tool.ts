@@ -6,6 +6,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { foldChannel } from '@/services/tvmaze/fold-name.js';
 
 import {
   getTvmazeService,
@@ -89,7 +90,7 @@ export const getSchedule = tool('tvmaze_get_schedule', {
       .trim()
       .optional()
       .describe(
-        'Exact network or web channel name, case-insensitive, such as "Netflix". Matches either recorded carrier before paging. Blank means all channels.',
+        'Match either carrier by whole name before paging. Ignores case, Latin accents and differences in quotes, dashes and spacing. Disney Plus matches Disney+. Blank means all channels.',
       ),
     date: z
       .string()
@@ -256,12 +257,14 @@ export const getSchedule = tool('tvmaze_get_schedule', {
     merged.sort(compareByAirTime);
 
     const channel = input.channel || undefined;
-    const channelKey = channel?.toLowerCase();
+    const channelKey = channel && foldChannel(channel);
     const filtered = channel
       ? merged.filter(
           ({ show }) =>
-            show.network?.name.trim().toLowerCase() === channelKey ||
-            show.web_channel?.name.trim().toLowerCase() === channelKey,
+            channelKey &&
+            [show.network, show.web_channel].some(
+              (carrier) => carrier && foldChannel(carrier.name) === channelKey,
+            ),
         )
       : merged;
     const page = pageOf(filtered, input.cursor, input.limit, ctx);
@@ -283,7 +286,7 @@ export const getSchedule = tool('tvmaze_get_schedule', {
           if (show.web_channel) available.add(show.web_channel.name);
         }
         fragments.push(
-          `No entries match channel "${channel}". Remove channel to browse all entries. Available channels: ${[...available].sort().slice(0, 10).join(', ') || 'none named'}.${available.size > 10 ? ' This list is incomplete; only the first 10 names are shown.' : ''}`,
+          `No entries match channel "${channel}". Remove channel to browse all entries. Available channels: ${[...available].sort().join(', ') || 'none named'}.`,
         );
       }
 
@@ -352,6 +355,7 @@ export const getSchedule = tool('tvmaze_get_schedule', {
           `### ${inline(`${entry.show.name} — ${entry.name}`)}`,
           field('feed', entry.feed),
           ...episodeLines(entry),
+          '',
           ...scheduleShowLines(entry.show),
         );
       }

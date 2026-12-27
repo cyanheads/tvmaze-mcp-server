@@ -2,17 +2,19 @@
   "depcheck": {
     "ignores": [
       "@types/*",
+      "better-sqlite3",
       "pino-pretty",
       "typescript",
       "tsc-alias",
       "depcheck",
       "@cyanheads/mcp-ts-core",
+      "@opentelemetry/api",
       "@socketsecurity/bun-security-scanner"
     ],
     "ignorePatterns": []
   },
   "outdated": {
-    "allowlist": []
+    "allowlist": ["@opentelemetry/api"]
   },
   "lint": {},
   "packaging": {

@@ -1,6 +1,6 @@
 # tvmaze-mcp-server - Directory Structure
 
-Generated on: 2026-12-26 11:52:30
+Generated on: 2026-12-27 16:02:30
 
 ```text
 tvmaze-mcp-server/
@@ -135,7 +135,6 @@ tvmaze-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -147,6 +146,9 @@ tvmaze-mcp-server/
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── describe-seasons.ts
+│   │           ├── find-premieres.tool.ts
+│   │           ├── find-shows.tool.ts
 │   │           ├── get-cast.tool.ts
 │   │           ├── get-episodes.tool.ts
 │   │           ├── get-next-episode.tool.ts
@@ -156,12 +158,19 @@ tvmaze-mcp-server/
 │   │           ├── lookup-show.tool.ts
 │   │           ├── paging.ts
 │   │           ├── search-shows.tool.ts
-│   │           └── shared-schemas.ts
+│   │           ├── shared-schemas.ts
+│   │           └── source-unavailable.ts
 │   ├── services/
 │   │   └── tvmaze/
+│   │       ├── fold-name.ts
+│   │       ├── indexed-show.ts
+│   │       ├── premiere-calendar.ts
+│   │       ├── show-index.ts
 │   │       ├── tvmaze-service.ts
-│   │       └── types.ts
-│   └── index.ts
+│   │       ├── types.ts
+│   │       └── validated-country.ts
+│   ├── index.ts
+│   └── mirror-init.ts
 ├── tests/
 │   ├── config/
 │   │   └── server-config.test.ts
@@ -173,6 +182,9 @@ tvmaze-mcp-server/
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       └── definitions/
+│   │           ├── find-premieres.tool.test.ts
+│   │           ├── find-shows.tool.test.ts
+│   │           ├── form-inputs.test.ts
 │   │           ├── get-cast.tool.test.ts
 │   │           ├── get-episodes.tool.test.ts
 │   │           ├── get-next-episode.tool.test.ts
@@ -181,9 +193,12 @@ tvmaze-mcp-server/
 │   │           ├── get-show.tool.test.ts
 │   │           ├── lookup-show.tool.test.ts
 │   │           ├── paging.test.ts
-│   │           └── search-shows.tool.test.ts
+│   │           ├── search-shows.tool.test.ts
+│   │           └── source-unavailable.test.ts
 │   └── services/
 │       └── tvmaze/
+│           ├── fold-name.test.ts
+│           ├── index-pacing.test.ts
 │           └── tvmaze-service.test.ts
 ├── .dockerignore
 ├── .env.example

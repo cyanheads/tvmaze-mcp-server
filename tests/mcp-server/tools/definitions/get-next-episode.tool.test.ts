@@ -203,7 +203,61 @@ describe('tvmaze_get_next_episode', () => {
       expect(fullText).toContain(`> ${notice}`);
     });
 
-    it('emits mismatch notice for non-US broadcast (Europe/London requested in UTC)', async () => {
+    it.each([
+      ['America/New_York', 'America/Toronto', '2026-12-28T01:00:00Z', '2026-12-27 20:00'],
+      ['America/New_York', 'US/Eastern', '2026-12-28T01:00:00Z', '2026-12-27 20:00'],
+      ['America/New_York', 'america/new_york', '2026-12-28T01:00:00Z', '2026-12-27 20:00'],
+      ['Europe/London', 'UTC', '2026-12-14T15:00:00Z', '2026-12-14 15:00'],
+      ['Invalid/Zone', 'UTC', '2026-12-14T15:00:00Z', '2026-12-14 15:00'],
+    ])(
+      'omits delayed-feed guidance from %s to %s at %s',
+      async (source, timezone, airstamp, local) => {
+        getHttp().route({
+          match: `${TVMAZE_TEST_BASE_URL}/shows/83?${ID_EMBED_QS}`,
+          respond: Response.json(
+            rawShow({
+              network: { name: 'Station', country: { timezone: source } },
+              _embedded: { nextepisode: rawEpisode({ airstamp }) },
+            }),
+          ),
+        });
+        const result = await runToolContract(getNextEpisode, { by: 'id', show_id: 83, timezone });
+        expect(result.structuredContent).toMatchObject({
+          found: true,
+          next_episode: { local_time: expect.stringContaining(local) },
+        });
+        expect(result.structuredContent).not.toHaveProperty('notice');
+        expect(result.content).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ text: expect.stringContaining(local) }),
+          ]),
+        );
+        expect(JSON.stringify(result.content)).not.toContain('delayed feeds');
+      },
+    );
+
+    it('warns when two matching clocks show different programming dates at the same instant', async () => {
+      getHttp().route({
+        match: `${TVMAZE_TEST_BASE_URL}/shows/83?${ID_EMBED_QS}`,
+        respond: Response.json(
+          rawShow({
+            network: { name: 'Station', country: { timezone: 'Pacific/Kiritimati' } },
+            _embedded: { nextepisode: rawEpisode({ airstamp: '2026-12-28T01:00:00Z' }) },
+          }),
+        ),
+      });
+      const result = await runToolContract(getNextEpisode, {
+        by: 'id',
+        show_id: 83,
+        timezone: 'Pacific/Honolulu',
+      });
+      expect(result.structuredContent).toMatchObject({
+        notice: expect.stringContaining('Pacific/Kiritimati'),
+      });
+      expect(JSON.stringify(result.content)).toContain('delayed feeds');
+    });
+
+    it('emits mismatch notice for non-US broadcast (Europe/London requested in UTC during summer)', async () => {
       getHttp().route({
         match: `${TVMAZE_TEST_BASE_URL}/shows/3427?${ID_EMBED_QS}`,
         respond: Response.json(
@@ -221,9 +275,9 @@ describe('tvmaze_get_next_episode', () => {
             _embedded: {
               nextepisode: rawEpisode({
                 id: 3_835_090,
-                airdate: '2026-12-14',
+                airdate: '2026-06-14',
                 airtime: '15:00',
-                airstamp: '2026-12-14T15:00:00+00:00',
+                airstamp: '2026-06-14T14:00:00+00:00',
               }),
             },
           }),
@@ -240,6 +294,7 @@ describe('tvmaze_get_next_episode', () => {
         notice: expect.stringContaining('Europe/London'),
       });
       expect((result.structuredContent as { notice: string }).notice).toContain('UTC');
+      expect(JSON.stringify(result.content)).toContain('delayed feeds');
     });
 
     it('uses selected carrier schedule_timezone (network-first) on dual-carrier shows', async () => {

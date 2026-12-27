@@ -30,8 +30,8 @@ import {
 const getHttp = installTvmazeToolHarness();
 
 describe('tvmaze_get_schedule', () => {
-  it('composes bounded zero-channel hints with partial feed and clamp notices', async () => {
-    const rows = Array.from({ length: 12 }, (_, index) => ({
+  it('composes all channel suggestions with partial feed and clamp notices', async () => {
+    const rows = Array.from({ length: 80 }, (_, index) => ({
       ...rawEpisode({ id: index + 1 }),
       show: rawShow({
         network: { id: index + 1, name: `Channel ${String(index).padStart(2, '0')}` },
@@ -66,8 +66,9 @@ describe('tvmaze_get_schedule', () => {
     expect(notice).toContain('returned 0 entries');
     expect(notice).toContain('No entries match channel "missing"');
     expect(notice).toContain('Channel 09');
-    expect(notice).not.toContain('Channel 10');
-    expect(notice).toContain('incomplete');
+    expect(notice).toContain('Channel 10');
+    expect(notice).toContain('Channel 79');
+    expect(notice).not.toContain('incomplete');
     expect(notice).toContain('web:US feed did not respond');
     expect(notice).not.toContain('"scope":"all"');
     expect(getHttp().calls).toHaveLength(3);
@@ -75,6 +76,26 @@ describe('tvmaze_get_schedule', () => {
       notice,
     );
   });
+  it.each([
+    ['Disney+', ' Disney   Plus ', 1],
+    ['ICI Radio-Canada Télé', 'ici radio–canada tele', 1],
+    ['L’Équipe', "L'Equipe", 1],
+    ['ABC News Live', 'ABC', 0],
+    ['テレビが', 'テレビか', 0],
+    ['ABC', '´', 0],
+  ] as const)('matches the whole carrier %s against %s', async (name, channel, totalCount) => {
+    getHttp().route({
+      match: `${TVMAZE_TEST_BASE_URL}/schedule?country=US&date=2026-09-18`,
+      respond: Response.json([{ ...rawEpisode(), show: rawShow({ network: { name } }) }]),
+    });
+    const result = await runToolContract(getSchedule, { date: '2026-09-18', channel });
+    expect(result.structuredContent).toMatchObject({ totalCount });
+    if (totalCount) {
+      expect(result.structuredContent).toMatchObject({ entries: [{ show: { channel: name } }] });
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining(name) });
+    }
+  });
+
   it.each(['linear', 'streaming', 'all'] as const)(
     'filters %s channels exactly before paging',
     async (scope) => {
