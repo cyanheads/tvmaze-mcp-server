@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.5.0](changelog/0.5.x/0.5.0.md) — 2026-12-27
+
+Browse shows by genre, channel and rating, find upcoming premieres and see guest credits for a whole season.
+
 ## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-12-26
 
 Episode guides place insignificant specials by programming date and flag seasons with fewer regular episodes listed than ordered.
